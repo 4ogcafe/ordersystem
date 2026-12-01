@@ -1,6 +1,6 @@
 <?php
 /**
- * Kalpna Curry - Hostinger Production API Gateway
+ * Adarsha - Hostinger Production API Gateway
  * Bridges frontend requests directly to MySQL on Hostinger Shared Hosting
  */
 
@@ -570,7 +570,7 @@ function ensureDefaultDatabaseData(PDO $pdo): array {
                 ['slide_1', 'HOME', '/uploads/1792484379649-8d372e4a42c3ddf9.jpg', 'Authentic Indian Curry and Naan', '本格インド料理と焼きたてナン', 'Authentic Indian Flavors', '本格スパイスが香る、伝統のインド料理', 'Handcrafted curries and tandoori specials.', 'タンドール窯で焼き上げるナンと極上のスパイスカレー', 1],
                 ['slide_2', 'HOME', '/uploads/1792268554871-2f79adbc5cc35dfe.webp', 'Freshly baked tandoori naan and rich curry bowls', '焼きたてナンと本格スパイスカレー', 'Freshly Baked Naan & Curries', '焼きたてナンと本格スパイスカレー', 'Fresh from our charcoal tandoor oven.', '炭火粘土窯で焼き上げるタンドール料理', 2],
                 ['slide_3', 'HOME', '/uploads/1792268627977-04a9cb4d784139f9.jpg', 'Master chef preparing tandoori specialties in traditional clay oven', '熟練シェフの本格タンドール料理', 'Traditional Charcoal Tandoor', '伝統のタンドール炭火焼料理', 'Finest spices blended with culinary passion.', '長年磨き上げたスパイスの魔法', 3],
-                ['slide_4', 'CONTACT', '/uploads/1792268012355-415729a8b06aa65e.webp', 'Kalpna Indian Cuisine dining hall in Kumagaya', 'カルプナ熊谷店', 'Visit Kalpna in Kumagaya', '熊谷でお待ちしております', 'Conveniently located with parking available.', '国道17号沿い・駐車場12台完備', 1]
+                ['slide_4', 'CONTACT', '/uploads/1792268012355-415729a8b06aa65e.webp', 'Adarsha Indian Cuisine dining hall', 'アダルサ', 'Visit Adarsha', 'アダルサでお待ちしております', 'Conveniently located with authentic Indian hospitality.', '本格的なインド・ネパール料理をお楽しみください', 1]
             ];
             foreach ($slides as $sl) {
                 $slideIns->execute($sl);
@@ -594,16 +594,16 @@ function ensureDefaultDatabaseData(PDO $pdo): array {
                     'post_seed_01',
                     'kumagaya-indian-curry-spices-guide',
                     '本場インドのスパイス30種が織りなす極上カレー：熊谷で味わう香り高い本格インド料理の秘密',
-                    "## スパイスは「味付け」ではなく「料理の魂」\n\n本格インド料理におけるスパイスは、単に辛さを加える調味料ではありません。何百年ものアーユルヴェーダ（伝統医学）の知恵に基づき、**食材の旨味を引き出し、身体を内側から整える薬効**を併せ持つ自然の恵みです。\n\nKalpna（カルプナ）熊谷店では、インド各地の特産地から厳選直輸入した**30種類以上の高品質スパイス**を使用。シェフが毎朝その日の気温・湿度に合わせて調合し、挽きたてのフレッシュな状態で調理しています。\n\n### 代表的なキー・スパイスとその特徴\n\n1. **ターメリック（ウコン / Turmeric）**\n   鮮やかな黄金色のベース。ポリフェノールの一種クルクミンを豊富に含み、抗酸化作用や肝機能サポートで知られます。\n2. **クミン（Cumin / ジーラ）**\n   カレー特有の香ばしい芳香を放つ主役。消化促進や食欲増進をサポートします。\n3. **カルダモン（Cardamom）**\n   「スパイスの女王」と称される爽やかで高貴な甘い香り。食後の胃もたれを予防し、リフレッシュ効果をもたらします。\n4. **コリアンダー（Coriander / ダニア）**\n   柑橘系に似た爽やかな香り。複数のスパイス同士の個性をまとめ上げるバランサーです。\n5. **クローブ（Clove）＆ シナモン（Cinnamon）**\n   体を芯から温め、深いコクと甘やかな余韻をカレーに与えます。\n\n> **シェフのひとこと：**\n> 「市販のカレールーとは異なり、小麦粉や過剰な油分に頼らず、玉ねぎやトマト、そしてスパイスの自然なとろみだけで仕上げています。そのため、たっぷり食べても胃もたれせず、食後も身体がポカポカと軽やかです。」\n\n### 辛さはお子様向けマイルドから激辛まで自由自在\n\nKalpnaではスパイスの豊かな香りはそのままに、辛さレベルを甘口（Mild）から激辛（Very Hot）まで細かく調整可能です。スパイスの奥深い魅力をぜひご家族・ご友人とご体感ください。",
-                    'インド直輸入の数十種類の厳選スパイスを毎朝調合。ターメリック、クミン、カルダモンなど、体に優しく豊かな香りを引き出すKalpna独自のスパイス調合の秘密と健康効果をお届けします。',
+                    "## スパイスは「味付け」ではなく「料理の魂」\n\n本格インド料理におけるスパイスは、単に辛さを加える調味料ではありません。何百年ものアーユルヴェーダ（伝統医学）の知恵に基づき、**食材の旨味を引き出し、身体を内側から整える薬効**を併せ持つ自然の恵みです。\n\nAdarsha（アダルサ）では、インド各地の特産地から厳選直輸入した**30種類以上の高品質スパイス**を使用。シェフが毎朝その日の気温・湿度に合わせて調合し、挽きたてのフレッシュな状態で調理しています。\n\n### 代表的なキー・スパイスとその特徴\n\n1. **ターメリック（ウコン / Turmeric）**\n   鮮やかな黄金色のベース。ポリフェノールの一種クルクミンを豊富に含み、抗酸化作用や肝機能サポートで知られます。\n2. **クミン（Cumin / ジーラ）**\n   カレー特有の香ばしい芳香を放つ主役。消化促進や食欲増進をサポートします。\n3. **カルダモン（Cardamom）**\n   「スパイスの女王」と称される爽やかで高貴な甘い香り。食後の胃もたれを予防し、リフレッシュ効果をもたらします。\n4. **コリアンダー（Coriander / ダニア）**\n   柑橘系に似た爽やかな香り。複数のスパイス同士の個性をまとめ上げるバランサーです。\n5. **クローブ（Clove）＆ シナモン（Cinnamon）**\n   体を芯から温め、深いコクと甘やかな余韻をカレーに与えます。\n\n> **シェフのひとこと：**\n> 「市販のカレールーとは異なり、小麦粉や過剰な油分に頼らず、玉ねぎやトマト、そしてスパイスの自然なとろみだけで仕上げています。そのため、たっぷり食べても胃もたれせず、食後も身体がポカポカと軽やかです。」\n\n### 辛さはお子様向けマイルドから激辛まで自由自在\n\nAdarshaではスパイスの豊かな香りはそのままに、辛さレベルを甘口（Mild）から激辛（Very Hot）まで細かく調整可能です。スパイスの奥深い魅力をぜひご家族・ご友人とご体感ください。",
+                    'インド直輸入の数十種類の厳選スパイスを毎朝調合。ターメリック、クミン、カルダモンなど、体に優しく豊かな香りを引き出すAdarsha独自のスパイス調合の秘密と健康効果をお届けします。',
                     '/uploads/1792268627977-04a9cb4d784139f9.jpg',
                     'スパイスのこだわり',
-                    json_encode(['スパイス', '熊谷カレー', 'インド料理', '健康', 'ランチ']),
-                    'Kalpna シェフ',
+                    json_encode(['スパイス', 'カレー', 'インド料理', '健康', 'ランチ']),
+                    'Adarsha シェフ',
                     4,
                     $now,
-                    '本場インドのスパイスの秘密と健康効果 | Kalpna（カルプナ）熊谷店',
-                    '埼玉県熊谷市の本格インド料理Kalpnaがお届けするスパイスガイド。毎朝挽きたての30種以上の直輸入スパイスの効能や調合のこだわりをシェフが詳しく解説します。',
+                    '本場インドのスパイスの秘密と健康効果 | Adarsha（アダルサ）',
+                    '本格インド料理Adarshaがお届けするスパイスガイド。毎朝挽きたての30種以上の直輸入スパイスの効能や調合のこだわりをシェフが詳しく解説します。',
                     $now,
                     $now
                 ],
@@ -611,33 +611,33 @@ function ensureDefaultDatabaseData(PDO $pdo): array {
                     'post_seed_02',
                     'binchotan-charcoal-tandoor-naan-special',
                     '特注の備長炭タンドール（土窯）で焼き上げる！外サク中モチの絶品ナン＆タンドリーチキン',
-                    "## なぜ「備長炭タンドール」で焼くナンは格別に美味しいのか？\n\nインド料理の醍醐味である「焼きたてナン」と「ジューシーなタンドリーチキン」。その美味しさの決定打となるのが、厨房に鎮座する特注の**備長炭タンドール（土窯）**です。\n\n近年は扱いが容易なガス式や電気式のオーブンを採用する店舗も増えていますが、Kalpna（カルプナ）では本場インドの伝統製法を守り、**高温の備長炭土窯**での手焼き調理に徹底してこだわっています。\n\n### 炭火粘土窯ならではの3つの理由\n\n- **超高温・瞬間焼き上げ（約400℃以上）**\n  タンドール内の高温で一気に焼き上げるため、生地内部の水分を逃しません。外側はパリッと香ばしく、内側はふっくらモチモチの理想的な食感に仕上がります。\n- **遠赤外線効果で芯までふっくら**\n  備長炭から放射される強力な遠赤外線が肉や生地の芯まで素早く熱を伝え、旨味をギュッと閉じ込めます。\n- **芳醇な炭火の燻香**\n  タンドリーチキンから落ちた肉汁が備長炭で煙となり、肉全体を包み込むことで、家庭のオーブンでは決して出せない極上のスモーキーフレーバーが生まれます。\n\n### 一番人気の「とろ〜りチーズナン」\n\n厳選したナチュラルモッツァレラチーズをたっぷりと包み込んでタンドールで焼き上げる「チーズナン」は、当店の一番人気メニューです。熱々をちぎるとトロ〜リと伸びる濃厚チーズと、ほんのり甘いナンの生地がスパイスカレーと抜群の相性を誇ります。\n\nランチセットやテイクアウトでも大好評ですので、ぜひ焼きたての香ばしさをお楽しみください。",
+                    "## なぜ「備長炭タンドール」で焼くナンは格別に美味しいのか？\n\nインド料理の醍醐味である「焼きたてナン」と「ジューシーなタンドリーチキン」。その美味しさの決定打となるのが、厨房に鎮座する特注の**備長炭タンドール（土窯）**です。\n\n近年は扱いが容易なガス式や電気式のオーブンを採用する店舗も増えていますが、Adarsha（アダルサ）では本場インドの伝統製法を守り、**高温の備長炭土窯**での手焼き調理に徹底してこだわっています。\n\n### 炭火粘土窯ならではの3つの理由\n\n- **超高温・瞬間焼き上げ（約400℃以上）**\n  タンドール内の高温で一気に焼き上げるため、生地内部の水分を逃しません。外側はパリッと香ばしく、内側はふっくらモチモチの理想的な食感に仕上がります。\n- **遠赤外線効果で芯までふっくら**\n  備長炭から放射される強力な遠赤外線が肉や生地の芯まで素早く熱を伝え、旨味をギュッと閉じ込めます。\n- **芳醇な炭火の燻香**\n  タンドリーチキンから落ちた肉汁が備長炭で煙となり、肉全体を包み込むことで、家庭のオーブンでは決して出せない極上のスモーキーフレーバーが生まれます。\n\n### 一番人気の「とろ〜りチーズナン」\n\n厳選したナチュラルモッツァレラチーズをたっぷりと包み込んでタンドールで焼き上げる「チーズナン」は、当店の一番人気メニューです。熱々をちぎるとトロ〜リと伸びる濃厚チーズと、ほんのり甘いナンの生地がスパイスカレーと抜群の相性を誇ります。\n\nランチセットやテイクアウトでも大好評ですので、ぜひ焼きたての香ばしさをお楽しみください。",
                     'ガスや電気ではなく最高級の備長炭を使用した伝統の土窯（タンドール）。高温で一気に焼き上げるからこそ実現するモチモチのナンとジューシーなタンドリーチキンの魅力をご紹介。',
                     '/uploads/1792268627977-04a9cb4d784139f9.jpg',
                     'シェフのこだわり',
                     json_encode(['チーズナン', 'タンドール窯', '備長炭', '焼き立てナン', 'タンドリーチキン']),
-                    'Kalpna シェフ',
+                    'Adarsha シェフ',
                     3,
                     $now,
-                    '備長炭タンドール窯焼きナンの秘密 | Kalpna（カルプナ）熊谷店',
-                    '熊谷のインド料理店Kalpnaの看板メニュー、備長炭土窯で焼く本格ナンとタンドリーチキン。炭火ならではの香ばしさと人気のチーズナンが美味しい理由を解説します。',
+                    '備長炭タンドール窯焼きナンの秘密 | Adarsha（アダルサ）',
+                    'インド料理店Adarshaの看板メニュー、備長炭土窯で焼く本格ナンとタンドリーチキン。炭火ならではの香ばしさと人気のチーズナンが美味しい理由を解説します。',
                     $now,
                     $now
                 ],
                 [
                     'post_seed_03',
-                    'kumagaya-lunch-curry-free-refill-guide',
-                    '熊谷・国道17号沿いランチに大人気！ナン・ライスおかわり無料＆テイクアウトもOKなインドカレー',
-                    "## 熊谷でランチをお探しなら！Kalpna（カルプナ）のお得なランチサービス\n\n埼玉県熊谷市佐谷田、国道17号沿いに位置する「Kalpna（カルプナ）」は、広い専用駐車場（12台完備）と居心地の良い落ち着いたテーブル席を備えた本格インド料理レストランです。\n\nビジネスの合間のランチ、ご家族連れでのお食事、ドライブ途中の立ち寄りにも大変便利にご利用いただいております。\n\n### Kalpnaランチの嬉しいポイント\n\n1. **ナン・ライスのおかわり無料！**\n   ランチセットをご注文のお客様は、焼きたてプレーンナンおよびライスが何度でもおかわり自由です。お腹いっぱい満足できるボリュームをお約束します。\n2. **選べる本格カレー＆辛さ調節**\n   日替わりカレーをはじめ、定番のチキンカレー、濃厚バターチキン、キーマ、マトン、ベジタブルなど豊富なラインナップをご用意。お子様用甘口から激辛までお好みに合わせて調整できます。\n3. **WEB＆電話で事前テイクアウト注文OK**\n   お忙しいランチタイムやご自宅での夕食には、テイクアウト事前予約が便利です。店頭での待ち時間ゼロで出来立て熱々のカレーをお持ち帰りいただけます。\n\n### 店舗情報・アクセス\n\n- **所在地：** 〒360-0023 埼玉県熊谷市佐谷田2081（国道17号沿い・加賀家食堂様隣）\n- **営業時間：** ランチ 11:30〜15:00 / ディナー 17:00〜22:00（火曜定休日）\n- **駐車場：** 敷地内12台（無料）\n- **お電話：** 048-577-7497\n\nスタッフ一同、温かいおもてなしと本格スパイスの香りで皆様のご来店を心よりお待ちしております。",
-                    '熊谷市佐谷田・国道17号沿い、駐車場12台完備。ランチタイムはお得なセットメニューと焼きたてプレーンナン・ライスのおかわり無料サービスをご提供しています。',
+                    'adarsha-lunch-curry-free-refill-guide',
+                    'ランチに大人気！ナン・ライスおかわり無料＆テイクアウトもOKなインドカレー',
+                    "## ランチをお探しなら！Adarsha（アダルサ）のお得なランチサービス\n\n本格インド・ネパール料理レストラン「Adarsha（アダルサ）」は、居心地の良い落ち着いたテーブル席を備えた本格インド料理レストランです。\n\nビジネスの合間のランチ、ご家族連れでのお食事、お買い物途中の立ち寄りにも大変便利にご利用いただいております。\n\n### Adarshaランチの嬉しいポイント\n\n1. **ナン・ライスのおかわり無料！**\n   ランチセットをご注文のお客様は、焼きたてプレーンナンおよびライスが何度でもおかわり自由です。お腹いっぱい満足できるボリュームをお約束します。\n2. **選べる本格カレー＆辛さ調節**\n   日替わりカレーをはじめ、定番のチキンカレー、濃厚バターチキン、キーマ、マトン、ベジタブルなど豊富なラインナップをご用意。お子様用甘口から激辛までお好みに合わせて調整できます。\n3. **WEB＆電話で事前テイクアウト注文OK**\n   お忙しいランチタイムやご自宅での夕食には、テイクアウト事前予約が便利です。店頭での待ち時間ゼロで出来立て熱々のカレーをお持ち帰りいただけます。\n\nスタッフ一同、温かいおもてなしと本格スパイスの香りで皆様のご来店を心よりお待ちしております。",
+                    'ランチタイムはお得なセットメニューと焼きたてプレーンナン・ライスのおかわり無料サービスをご提供しています。',
                     '/uploads/1792268627977-04a9cb4d784139f9.jpg',
                     'お知らせ・ランチ',
-                    json_encode(['熊谷ランチ', '国道17号', 'おかわり無料', 'テイクアウト', '駐車場完備']),
-                    'Kalpna スタッフ',
+                    json_encode(['ランチ', 'おかわり無料', 'テイクアウト', 'インドカレー']),
+                    'Adarsha スタッフ',
                     3,
                     $now,
-                    '熊谷のおすすめカレーランチ！ナン・ライスおかわり無料 | Kalpna',
-                    '熊谷市佐谷田の本格インド料理Kalpnaのお得なランチ。日替わりカレーからバターチキンまで、ナン・ライスおかわり無料やテイクアウト事前注文の利用方法をご案内。',
+                    'おすすめカレーランチ！ナン・ライスおかわり無料 | Adarsha',
+                    '本格インド料理Adarshaのお得なランチ。日替わりカレーからバターチキンまで、ナン・ライスおかわり無料やテイクアウト事前注文の利用方法をご案内。',
                     $now,
                     $now
                 ]
@@ -1254,7 +1254,7 @@ function runDatabaseMigrations(PDO $pdo): array {
             `coverImage` VARCHAR(255) NULL,
             `category` VARCHAR(100) NULL,
             `tags` JSON NULL,
-            `author` VARCHAR(100) NULL DEFAULT 'Kalpna シェフ',
+            `author` VARCHAR(100) NULL DEFAULT 'Adarsha シェフ',
             `readTimeMinutes` INT NOT NULL DEFAULT 3,
             `isPublished` BOOLEAN NOT NULL DEFAULT true,
             `publishedAt` DATETIME(3) NULL,
@@ -1384,25 +1384,25 @@ function runDatabaseMigrations(PDO $pdo): array {
     // Seed initial data
     $seedStatus = ensureDefaultDatabaseData($pdo);
 
-    // Update any existing database records from カルパナ to カルプナ and Kalpana to Kalpna
+    // Update any existing legacy database records from カルパナ/カルプナ to アダルサ and Kalpana/Kalpna to Adarsha
     try {
-        $pdo->exec("UPDATE `CarouselSlide` SET `titleJa` = REPLACE(`titleJa`, 'カルパナ', 'カルプナ') WHERE `titleJa` LIKE '%カルパナ%'");
-        $pdo->exec("UPDATE `CarouselSlide` SET `subtitleJa` = REPLACE(`subtitleJa`, 'カルパナ', 'カルプナ') WHERE `subtitleJa` LIKE '%カルパナ%'");
-        $pdo->exec("UPDATE `Settings` SET `name` = REPLACE(`name`, 'カルパナ', 'カルプナ') WHERE `name` LIKE '%カルパナ%'");
-        $pdo->exec("UPDATE `Settings` SET `aboutJa` = REPLACE(`aboutJa`, 'カルパナ', 'カルプナ') WHERE `aboutJa` LIKE '%カルパナ%'");
-        $pdo->exec("UPDATE `Settings` SET `featuredReviews` = REPLACE(`featuredReviews`, 'カルパナ', 'カルプナ') WHERE `featuredReviews` LIKE '%カルパナ%'");
-        $pdo->exec("UPDATE `AppSecret` SET `publicKey` = REPLACE(`publicKey`, 'カルパナ', 'カルプナ') WHERE `id` = 'PAGE_SETTINGS_EXT' AND `publicKey` LIKE '%カルパナ%'");
+        $pdo->exec("UPDATE `CarouselSlide` SET `titleJa` = REPLACE(REPLACE(`titleJa`, 'カルパナ', 'アダルサ'), 'カルプナ', 'アダルサ') WHERE `titleJa` LIKE '%カルパナ%' OR `titleJa` LIKE '%カルプナ%'");
+        $pdo->exec("UPDATE `CarouselSlide` SET `subtitleJa` = REPLACE(REPLACE(`subtitleJa`, 'カルパナ', 'アダルサ'), 'カルプナ', 'アダルサ') WHERE `subtitleJa` LIKE '%カルパナ%' OR `subtitleJa` LIKE '%カルプナ%'");
+        $pdo->exec("UPDATE `Settings` SET `name` = REPLACE(REPLACE(`name`, 'カルパナ', 'アダルサ'), 'カルプナ', 'アダルサ') WHERE `name` LIKE '%カルパナ%' OR `name` LIKE '%カルプナ%'");
+        $pdo->exec("UPDATE `Settings` SET `aboutJa` = REPLACE(REPLACE(`aboutJa`, 'カルパナ', 'アダルサ'), 'カルプナ', 'アダルサ') WHERE `aboutJa` LIKE '%カルパナ%' OR `aboutJa` LIKE '%カルプナ%'");
+        $pdo->exec("UPDATE `Settings` SET `featuredReviews` = REPLACE(REPLACE(`featuredReviews`, 'カルパナ', 'アダルサ'), 'カルプナ', 'アダルサ') WHERE `featuredReviews` LIKE '%カルパナ%' OR `featuredReviews` LIKE '%カルプナ%'");
+        $pdo->exec("UPDATE `AppSecret` SET `publicKey` = REPLACE(REPLACE(`publicKey`, 'カルパナ', 'アダルサ'), 'カルプナ', 'アダルサ') WHERE `id` = 'PAGE_SETTINGS_EXT' AND (`publicKey` LIKE '%カルパナ%' OR `publicKey` LIKE '%カルプナ%')");
 
-        $pdo->exec("UPDATE `CarouselSlide` SET `titleEn` = REPLACE(`titleEn`, 'Kalpana', 'Kalpna') WHERE `titleEn` LIKE '%Kalpana%'");
-        $pdo->exec("UPDATE `CarouselSlide` SET `subtitleEn` = REPLACE(`subtitleEn`, 'Kalpana', 'Kalpna') WHERE `subtitleEn` LIKE '%Kalpana%'");
-        $pdo->exec("UPDATE `CarouselSlide` SET `altTextEn` = REPLACE(`altTextEn`, 'Kalpana', 'Kalpna') WHERE `altTextEn` LIKE '%Kalpana%'");
-        $pdo->exec("UPDATE `Settings` SET `name` = REPLACE(`name`, 'Kalpana', 'Kalpna') WHERE `name` LIKE '%Kalpana%'");
-        $pdo->exec("UPDATE `Settings` SET `aboutJa` = REPLACE(`aboutJa`, 'Kalpana', 'Kalpna') WHERE `aboutJa` LIKE '%Kalpana%'");
-        $pdo->exec("UPDATE `Settings` SET `aboutStoryJa` = REPLACE(`aboutStoryJa`, 'Kalpana', 'Kalpna') WHERE `aboutStoryJa` LIKE '%Kalpana%'");
-        $pdo->exec("UPDATE `Settings` SET `aboutStoryOriginTitleJa` = REPLACE(`aboutStoryOriginTitleJa`, 'Kalpana', 'Kalpna') WHERE `aboutStoryOriginTitleJa` LIKE '%Kalpana%'");
-        $pdo->exec("UPDATE `Settings` SET `heroSubJa` = REPLACE(`heroSubJa`, 'Kalpana', 'Kalpna') WHERE `heroSubJa` LIKE '%Kalpana%'");
-        $pdo->exec("UPDATE `AppSecret` SET `publicKey` = REPLACE(`publicKey`, 'Kalpana', 'Kalpna') WHERE `id` = 'PAGE_SETTINGS_EXT' AND `publicKey` LIKE '%Kalpana%'");
-        $pdo->exec("UPDATE `User` SET `name` = REPLACE(`name`, 'Kalpana', 'Kalpna') WHERE `name` LIKE '%Kalpana%'");
+        $pdo->exec("UPDATE `CarouselSlide` SET `titleEn` = REPLACE(REPLACE(`titleEn`, 'Kalpana', 'Adarsha'), 'Kalpna', 'Adarsha') WHERE `titleEn` LIKE '%Kalpana%' OR `titleEn` LIKE '%Kalpna%'");
+        $pdo->exec("UPDATE `CarouselSlide` SET `subtitleEn` = REPLACE(REPLACE(`subtitleEn`, 'Kalpana', 'Adarsha'), 'Kalpna', 'Adarsha') WHERE `subtitleEn` LIKE '%Kalpana%' OR `subtitleEn` LIKE '%Kalpna%'");
+        $pdo->exec("UPDATE `CarouselSlide` SET `altTextEn` = REPLACE(REPLACE(`altTextEn`, 'Kalpana', 'Adarsha'), 'Kalpna', 'Adarsha') WHERE `altTextEn` LIKE '%Kalpana%' OR `altTextEn` LIKE '%Kalpna%'");
+        $pdo->exec("UPDATE `Settings` SET `name` = REPLACE(REPLACE(`name`, 'Kalpana', 'Adarsha'), 'Kalpna', 'Adarsha') WHERE `name` LIKE '%Kalpana%' OR `name` LIKE '%Kalpna%'");
+        $pdo->exec("UPDATE `Settings` SET `aboutJa` = REPLACE(REPLACE(`aboutJa`, 'Kalpana', 'Adarsha'), 'Kalpna', 'Adarsha') WHERE `aboutJa` LIKE '%Kalpana%' OR `aboutJa` LIKE '%Kalpna%'");
+        $pdo->exec("UPDATE `Settings` SET `aboutStoryJa` = REPLACE(REPLACE(`aboutStoryJa`, 'Kalpana', 'Adarsha'), 'Kalpna', 'Adarsha') WHERE `aboutStoryJa` LIKE '%Kalpana%' OR `aboutStoryJa` LIKE '%Kalpna%'");
+        $pdo->exec("UPDATE `Settings` SET `aboutStoryOriginTitleJa` = REPLACE(REPLACE(`aboutStoryOriginTitleJa`, 'Kalpana', 'Adarsha'), 'Kalpna', 'Adarsha') WHERE `aboutStoryOriginTitleJa` LIKE '%Kalpana%' OR `aboutStoryOriginTitleJa` LIKE '%Kalpna%'");
+        $pdo->exec("UPDATE `Settings` SET `heroSubJa` = REPLACE(REPLACE(`heroSubJa`, 'Kalpana', 'Adarsha'), 'Kalpna', 'Adarsha') WHERE `heroSubJa` LIKE '%Kalpana%' OR `heroSubJa` LIKE '%Kalpna%'");
+        $pdo->exec("UPDATE `AppSecret` SET `publicKey` = REPLACE(REPLACE(`publicKey`, 'Kalpana', 'Adarsha'), 'Kalpna', 'Adarsha') WHERE `id` = 'PAGE_SETTINGS_EXT' AND (`publicKey` LIKE '%Kalpana%' OR `publicKey` LIKE '%Kalpna%')");
+        $pdo->exec("UPDATE `User` SET `name` = REPLACE(REPLACE(`name`, 'Kalpana', 'Adarsha'), 'Kalpna', 'Adarsha') WHERE `name` LIKE '%Kalpana%' OR `name` LIKE '%Kalpna%'");
 
         // Update postal code to correct 〒360-0023
         $pdo->exec("UPDATE `Settings` SET `addressJa` = REPLACE(`addressJa`, '360-0831', '360-0023') WHERE `addressJa` LIKE '%360-0831%'");
@@ -2506,7 +2506,7 @@ if ($method === 'GET' && ($subPath === '/settings' || $subPath === '/settings/')
     }
 
     $defaultSettings = [
-        'name' => 'Kalpna Indian Cuisine',
+        'name' => 'Adarsha Indian Cuisine',
         'addressEn' => '2081 Sayada, Kumagaya, Saitama 360-0023, Japan',
         'addressJa' => '〒360-0023 埼玉県熊谷市佐谷田2081',
         'phone' => '048-577-7497',
@@ -7473,7 +7473,7 @@ if ($method === 'POST' && ($subPath === '/blogs/admin' || $subPath === '/blog/ad
     } else {
         $tags = json_encode([]);
     }
-    $author = !empty($input['author']) ? trim($input['author']) : 'Kalpna シェフ';
+    $author = !empty($input['author']) ? trim($input['author']) : 'Adarsha シェフ';
     $readTimeMinutes = !empty($input['readTimeMinutes']) ? max(1, (int)$input['readTimeMinutes']) : max(1, (int)ceil(mb_strlen(strip_tags($content)) / 500));
     $isPublished = isset($input['isPublished']) ? (bool)$input['isPublished'] : true;
     $now = date('Y-m-d H:i:s');
@@ -10017,7 +10017,7 @@ function stampFlagOn($value): bool {
 
 function normalizeMemberCodePhp(string $input): string {
     $code = strtoupper(trim($input));
-    $code = preg_replace('/^(ADARSHA|KALPNA|KALPANA):/i', '', $code) ?? $code;
+    $code = preg_replace('/^(ADARSHA|KALPANA):/i', '', $code) ?? $code;
     return preg_replace('/[\s-]/', '', $code) ?? $code;
 }
 

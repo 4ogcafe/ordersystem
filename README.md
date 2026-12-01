@@ -1,4 +1,4 @@
-# Kapana Indian Restaurant: Project Docs
+# Adarsha Indian Restaurant: Project Docs
 
 | File | Purpose |
 |---|---|

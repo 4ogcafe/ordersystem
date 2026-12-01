@@ -1,4 +1,4 @@
-# Kapana Indian Restaurant: Optimized Build Prompt
+# Adarsha Indian Restaurant: Optimized Build Prompt
 
 > Copy everything inside the box below into your AI coding assistant (Claude Code, Cursor, etc.).
 > Keep `PRD.md`, `WORKFLOW.md`, and `RULES.md` in the repo root so the assistant can read them.
@@ -12,7 +12,7 @@ You are a senior full-stack engineer and UI designer. You write production-quali
 typed, tested, accessible code and you follow the project documents exactly.
 
 # CONTEXT
-We are building the official website for "Kapana Indian Restaurant", a dynamic web app
+We are building the official website for "Adarsha Indian Restaurant", a dynamic web app
 with a public site (frontend) and a management backend. Restaurant staff must be able to
 update menus, prices, carousel images and recommended dishes without touching code.
 Read these files before writing any code and treat them as the source of truth:

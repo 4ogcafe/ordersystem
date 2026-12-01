@@ -1,8 +1,8 @@
-# Product Requirements Document: Kapana Indian Restaurant Web App
+# Product Requirements Document: Adarsha Indian Restaurant Web App
 
 | Field | Value |
 |---|---|
-| Product | Kapana Indian Restaurant website + admin dashboard |
+| Product | Adarsha Indian Restaurant website + admin dashboard |
 | Version | 1.0 |
 | Status | Draft for review |
 | Owner | Restaurant owner / Product lead |
@@ -12,7 +12,7 @@
 
 ## 1. Overview
 
-Kapana needs a fast, attractive, mobile-first website that shows its three menus (Lunch, Takeout, Grand), builds trust through Google reviews, and helps customers find, call and visit the restaurant. Staff must be able to update menus, prices, sold-out status, photos and recommendations themselves through a simple admin dashboard.
+Adarsha needs a fast, attractive, mobile-first website that shows its three menus (Lunch, Takeout, Grand), builds trust through Google reviews, and helps customers find, call and visit the restaurant. Staff must be able to update menus, prices, sold-out status, photos and recommendations themselves through a simple admin dashboard.
 
 ## 2. Goals and success metrics
 
@@ -312,7 +312,7 @@ model AuditLog {
 ## 10. Architecture and folder structure
 
 ```
-kapana/
+adarsha/
 ├─ apps/
 │  ├─ web/                    # React + Vite
 │  │  ├─ src/

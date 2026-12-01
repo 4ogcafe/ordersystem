@@ -22,7 +22,7 @@ interface SearchMatch {
 
 // Same rules as the API (lib/stamps.ts): "adarsha:k7mp-2qxa" → "K7MP2QXA".
 const MEMBER_CODE = /^[2-9A-HJKMNP-Z]{8}$/;
-const normalizeCode = (value: string) => value.trim().toUpperCase().replace(/^(ADARSHA|KALPNA|KALPANA):/, '').replace(/[\s-]/g, '');
+const normalizeCode = (value: string) => value.trim().toUpperCase().replace(/^(ADARSHA|KALPANA):/, '').replace(/[\s-]/g, '');
 
 const SCAN_INTERVAL_MS = 250;
 // Frames are scaled down before decoding: fast enough on a tablet, still sharp enough for a phone screen.

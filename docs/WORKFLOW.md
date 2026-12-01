@@ -1,4 +1,4 @@
-# Kapana: Development Workflow
+# Adarsha: Development Workflow
 
 This file defines how the project is built, reviewed, released and maintained. Humans and AI assistants follow the same process.
 

@@ -70,11 +70,11 @@ const MEMBER_CODE_REGEX = /^[2-9A-HJKMNP-Z]{8}$/;
 
 /**
  * Normalizes scanned input:
- * Removes "ADARSHA:", "KALPNA:" or "KALPANA:" prefix, URL wrappers, whitespace, hyphens, and uppercase.
+ * Removes "ADARSHA:" or "KALPANA:" prefix, URL wrappers, whitespace, hyphens, and uppercase.
  */
 export function normalizeScannedMemberCode(raw: string, stripPrefix = 'ADARSHA:'): string {
   let val = raw.trim();
-  val = val.replace(/^(ADARSHA|KALPNA|KALPANA):/i, '');
+  val = val.replace(/^(ADARSHA|KALPANA):/i, '');
   if (stripPrefix && val.toUpperCase().startsWith(stripPrefix.toUpperCase())) {
     val = val.slice(stripPrefix.length);
   }
