@@ -95,7 +95,10 @@ $configCandidates = [
     dirname(__DIR__, 2) . '/adarsha-config.php',
     dirname(__DIR__, 2) . '/kalpana-config.php',
     dirname(__DIR__) . '/adarsha-config.php',
+    dirname(__DIR__) . '/kalpana-config.php',
     dirname(__DIR__, 3) . '/adarsha-config.php',
+    dirname(__DIR__, 4) . '/adarsha-config.php',
+    dirname(__DIR__, 4) . '/kalpana-config.php',
     __DIR__ . '/config.php',
 ];
 $config = [];
@@ -103,8 +106,11 @@ foreach ($configCandidates as $candidate) {
     if (is_file($candidate)) {
         $loaded = require $candidate;
         if (is_array($loaded)) {
-            $config = $loaded;
-            break;
+            foreach ($loaded as $k => $v) {
+                if (!isset($config[$k]) || $config[$k] === '') {
+                    $config[$k] = $v;
+                }
+            }
         }
     }
 }
@@ -118,18 +124,21 @@ foreach (['admin_bootstrap_email' => 'ADMIN_BOOTSTRAP_EMAIL', 'admin_bootstrap_p
     }
 }
 
-// When mounted under Laravel (public/api), reuse Laravel .env for DB + APP_KEY + bootstrap.
-$laravelEnvPaths = [
+// Reuse .env files (Hostinger domain root, public_html, apps/api/.env, or Laravel parent) for DB + JWT + mail.
+$envCandidatePaths = array_values(array_unique([
     dirname(__DIR__, 2) . '/.env',
-    dirname(__DIR__) . '/../.env',
-];
-foreach ($laravelEnvPaths as $envPath) {
+    dirname(__DIR__) . '/.env',
+    dirname(__DIR__) . '/apps/api/.env',
+    dirname(__DIR__, 3) . '/.env',
+    dirname(__DIR__, 4) . '/.env',
+]));
+foreach ($envCandidatePaths as $envPath) {
     if (!is_file($envPath)) {
         continue;
     }
     $lines = @file($envPath, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
     if (!is_array($lines)) {
-        break;
+        continue;
     }
     $envMap = [];
     foreach ($lines as $line) {
@@ -153,23 +162,37 @@ foreach ($laravelEnvPaths as $envPath) {
             $_ENV[$bootstrapKey] = $envMap[$bootstrapKey];
         }
     }
-    if (empty($config['jwt_secret'])) {
-        $dbConnection = strtolower((string)($envMap['DB_CONNECTION'] ?? ''));
-        if ($dbConnection === 'mysql' || $dbConnection === 'mariadb') {
-            if (empty($config['db_host']) && !empty($envMap['DB_HOST'])) {
-                $config['db_host'] = $envMap['DB_HOST'];
-            }
-            if (empty($config['db_name']) && !empty($envMap['DB_DATABASE'])) {
-                $config['db_name'] = $envMap['DB_DATABASE'];
-            }
-            if (empty($config['db_user']) && !empty($envMap['DB_USERNAME'])) {
-                $config['db_user'] = $envMap['DB_USERNAME'];
-            }
-            if (empty($config['db_pass']) && isset($envMap['DB_PASSWORD'])) {
-                $config['db_pass'] = $envMap['DB_PASSWORD'];
-            }
+    // Fill missing DB settings from standard DB_* / ADARSHA_DB_* / DATABASE_URL keys.
+    if (empty($config['db_host'])) {
+        $h = $envMap['ADARSHA_DB_HOST'] ?? $envMap['DB_HOST'] ?? '';
+        if ($h !== '') $config['db_host'] = $h;
+    }
+    if (empty($config['db_name'])) {
+        $n = $envMap['ADARSHA_DB_NAME'] ?? $envMap['DB_DATABASE'] ?? $envMap['DB_NAME'] ?? '';
+        if ($n !== '') $config['db_name'] = $n;
+    }
+    if (empty($config['db_user'])) {
+        $u = $envMap['ADARSHA_DB_USER'] ?? $envMap['DB_USERNAME'] ?? $envMap['DB_USER'] ?? '';
+        if ($u !== '') $config['db_user'] = $u;
+    }
+    if (empty($config['db_pass'])) {
+        $p = $envMap['ADARSHA_DB_PASS'] ?? $envMap['DB_PASSWORD'] ?? $envMap['DB_PASS'] ?? '';
+        if ($p !== '') $config['db_pass'] = $p;
+    }
+    if ((empty($config['db_pass']) || empty($config['db_name']) || empty($config['db_user'])) && !empty($envMap['DATABASE_URL'])) {
+        $parsedDb = @parse_url($envMap['DATABASE_URL']);
+        if (is_array($parsedDb) && in_array(strtolower((string)($parsedDb['scheme'] ?? '')), ['mysql', 'mariadb'], true)) {
+            if (empty($config['db_host']) && !empty($parsedDb['host'])) $config['db_host'] = rawurldecode((string)$parsedDb['host']);
+            if (empty($config['db_user']) && !empty($parsedDb['user'])) $config['db_user'] = rawurldecode((string)$parsedDb['user']);
+            if (empty($config['db_pass']) && isset($parsedDb['pass']) && $parsedDb['pass'] !== '') $config['db_pass'] = rawurldecode((string)$parsedDb['pass']);
+            if (empty($config['db_name']) && !empty($parsedDb['path'])) $config['db_name'] = ltrim(rawurldecode((string)$parsedDb['path']), '/');
         }
-        if (!empty($envMap['APP_KEY'])) {
+    }
+    if (empty($config['jwt_secret'])) {
+        $directJwt = $envMap['ADARSHA_JWT_SECRET'] ?? $envMap['KALPANA_JWT_SECRET'] ?? $envMap['JWT_SECRET'] ?? '';
+        if ($directJwt !== '') {
+            $config['jwt_secret'] = $directJwt;
+        } elseif (!empty($envMap['APP_KEY'])) {
             // Laravel APP_KEY is base64:... — use the raw key material as HMAC secret.
             $appKey = $envMap['APP_KEY'];
             if (str_starts_with($appKey, 'base64:')) {
@@ -182,7 +205,9 @@ foreach ($laravelEnvPaths as $envPath) {
             }
         }
     }
-    break;
+    if (!empty($config['db_pass']) && !empty($config['jwt_secret'])) {
+        break;
+    }
 }
 
 // Persist config outside web root (excluding temporary bootstrap credentials) with strict 0600 permissions
@@ -212,6 +237,7 @@ $dbUser = $cfg('db_user', 'adarsha_user');
 $dbPass = (string)$cfg('db_pass', '');
 $jwtSecret = (string)$cfg('jwt_secret', '');
 if (strlen($jwtSecret) < 32) {
+    error_log('[adarsha-api] SERVER_MISCONFIGURED: jwt_secret missing or < 32 chars (expected adarsha-config.php above public_html or api/config.php or .env)');
     http_response_code(500);
     echo json_encode(['error' => ['code' => 'SERVER_MISCONFIGURED', 'message' => 'Server authentication is not configured.']]);
     exit;
