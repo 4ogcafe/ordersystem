@@ -6,6 +6,7 @@ import { Menu, ShoppingBag, ShoppingCart, UserRound, X } from 'lucide-react';
 import BrandMark from './BrandMark';
 import ReservationModal from './ReservationModal';
 import { useBodyScrollLock } from '../lib/useBodyScrollLock';
+import { getStoredQrSession } from '../lib/qr-session';
 
 const NAV_LINKS = [
   { to: '/', label: 'ホーム' },
@@ -13,7 +14,6 @@ const NAV_LINKS = [
   { to: '/menu/lunch', label: 'ランチメニュー' },
   { to: '/menu/takeout', label: 'テイクアウト' },
   { to: '/menu/grand', label: 'グランドメニュー' },
-  { to: '/order', label: 'オンライン注文' },
   { to: '/contact', label: 'お問い合わせ' },
 ];
 
@@ -45,6 +45,29 @@ export default function Navbar() {
 
   // Small screens: the links live in a menu opened from the ☰ button.
   const [menuOpen, setMenuOpen] = useState(false);
+  const [canShowOnlineOrder, setCanShowOnlineOrder] = useState(() => {
+    const session = getStoredQrSession();
+    return Boolean(session?.valid && session?.sessionToken);
+  });
+
+  useEffect(() => {
+    const refreshQrAccess = () => {
+      const session = getStoredQrSession();
+      setCanShowOnlineOrder(Boolean(session?.valid && session?.sessionToken));
+    };
+    refreshQrAccess();
+    window.addEventListener('storage', refreshQrAccess);
+    window.addEventListener('focus', refreshQrAccess);
+    return () => {
+      window.removeEventListener('storage', refreshQrAccess);
+      window.removeEventListener('focus', refreshQrAccess);
+    };
+  }, [location.pathname]);
+
+  const navLinks = canShowOnlineOrder
+    ? [...NAV_LINKS, { to: '/order', label: 'オンライン注文' }]
+    : NAV_LINKS;
+
   useEffect(() => setMenuOpen(false), [location.pathname]);
   useBodyScrollLock(menuOpen);
   useEffect(() => {
@@ -72,7 +95,7 @@ export default function Navbar() {
           </Link>
 
           <ul className="nav-links">
-            {NAV_LINKS.map(link => (
+            {navLinks.map(link => (
               <li key={link.to}><Link to={link.to} className={isActive(link.to) ? 'active' : ''}>{link.label}</Link></li>
             ))}
           </ul>
@@ -112,7 +135,7 @@ export default function Navbar() {
                 </div>
               </div>
               <ul>
-                {NAV_LINKS.map(link => (
+                {navLinks.map(link => (
                   <li key={link.to}>
                     <Link
                       to={link.to}

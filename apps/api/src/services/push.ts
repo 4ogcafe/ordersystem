@@ -37,7 +37,12 @@ const PUSH_HOSTS = [/^fcm\.googleapis\.com$/, /(^|\.)push\.services\.mozilla\.co
 export function isPushEndpoint(endpoint: string): boolean {
   try {
     const url = new URL(endpoint);
-    return url.protocol === 'https:' && PUSH_HOSTS.some((host) => host.test(url.hostname));
+    if (url.protocol !== 'https:') return false;
+    if (url.username || url.password) return false;
+    if (url.port && url.port !== '443') return false;
+    const host = url.hostname.toLowerCase();
+    if (!/^[a-z0-9.-]+$/.test(host)) return false;
+    return PUSH_HOSTS.some((re) => re.test(host));
   } catch {
     return false;
   }
@@ -106,10 +111,10 @@ export async function notifyOrderReady(order: Record<string, unknown>): Promise<
     const orderId = String(order.id ?? '');
     const customerId = typeof order.customerId === 'string' ? order.customerId : null;
 
-    // Find subscriptions by customerId, or by orderId in the JSON array.
-    const allSubs = await prisma.pushSubscription.findMany({
-      where: customerId ? { customerId } : undefined,
-    });
+    // Find subscriptions by customerId (never broadcast guest orders to all rows), or by orderId in the JSON array.
+    const allSubs = customerId
+      ? await prisma.pushSubscription.findMany({ where: { customerId } })
+      : [];
 
     const byOrder = orderId
       ? await prisma.$queryRaw<{ id: string; endpoint: string; p256dh: string; auth: string }[]>`
@@ -136,8 +141,10 @@ export async function notifyOrderReady(order: Record<string, unknown>): Promise<
     await Promise.all(
       targets.map(async (target) => {
         try {
+          if (!isPushEndpoint(target.endpoint)) return;
+          const normalizedEndpoint = new URL(target.endpoint).href;
           await webpush.sendNotification(
-            { endpoint: target.endpoint, keys: { p256dh: target.p256dh, auth: target.auth } },
+            { endpoint: normalizedEndpoint, keys: { p256dh: target.p256dh, auth: target.auth } },
             payload,
             { vapidDetails: { subject, publicKey: keys.publicKey, privateKey: keys.privateKey }, TTL: 60 * 60, urgency: 'high' },
           );

@@ -130,7 +130,7 @@ export async function priceLines(
 
   return requested.map((req) => {
     const item = items.find((candidate) => candidate.id === req.itemId);
-    const orderable = item && item.isActive !== false && !item.isSoldOut;
+    const orderable = item && item.isActive !== false && item.isOrderable !== false && !item.isSoldOut;
     if (!item || !orderable) {
       const name = item?.nameJa || item?.nameEn || req.itemId;
       throw new AppError(409, 'ITEM_UNAVAILABLE', `「${name}」は現在ご注文いただけません。カートから削除してください。`, {

@@ -30,15 +30,21 @@ type FloorAlert = {
 
 async function loadAlerts(): Promise<FloorAlert[]> {
   const row = await prisma.appSecret.findUnique({ where: { id: SECRET_ID } }).catch(() => null);
-  const bag = (row?.value as { alerts?: FloorAlert[] } | null) ?? null;
-  return Array.isArray(bag?.alerts) ? bag!.alerts! : [];
+  if (!row?.publicKey) return [];
+  try {
+    const bag = JSON.parse(row.publicKey) as { alerts?: FloorAlert[] } | null;
+    return Array.isArray(bag?.alerts) ? bag.alerts : [];
+  } catch {
+    return [];
+  }
 }
 
 async function saveAlerts(alerts: FloorAlert[]): Promise<void> {
+  const payload = JSON.stringify({ alerts });
   await prisma.appSecret.upsert({
     where: { id: SECRET_ID },
-    create: { id: SECRET_ID, value: { alerts } },
-    update: { value: { alerts } },
+    create: { id: SECRET_ID, publicKey: payload, privateKey: '' },
+    update: { publicKey: payload },
   });
 }
 
@@ -91,7 +97,7 @@ const guestAlertSchema = z.object({
 
 router.post('/call-staff', async (req, res) => {
   const input = guestAlertSchema.parse(req.body ?? {});
-  const session = verifyQrSessionFromRequest(req, {
+  const session = await verifyQrSessionFromRequest(req, {
     sessionToken: input.qrSessionToken,
     expectedTable: input.tableNumber,
     expectedStoreId: input.storeId,
@@ -112,19 +118,16 @@ router.post('/call-staff', async (req, res) => {
 
 router.post('/request-bill', async (req, res) => {
   const input = guestAlertSchema.parse(req.body ?? {});
-  const session = verifyQrSessionFromRequest(req, {
+  const session = await verifyQrSessionFromRequest(req, {
     sessionToken: input.qrSessionToken,
     expectedTable: input.tableNumber,
     expectedStoreId: input.storeId,
   });
-  const token =
-    (input.qrSessionToken || '').trim() ||
-    String(req.headers['x-qr-session'] || '').trim();
-  if (session.storeId && token) {
+  if (session.storeId && session.sessionToken) {
     await markTablePaymentPending({
       storeId: session.storeId,
       tableNumber: session.tableNumber,
-      sessionToken: token,
+      sessionToken: session.sessionToken,
       actor: 'QR_CLIENT',
     });
   }

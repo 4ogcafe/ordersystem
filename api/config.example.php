@@ -7,14 +7,17 @@ return [
     'db_user'    => 'your_db_user',
     'db_pass'    => 'your_db_password',
     'jwt_secret' => 'your_jwt_secret_at_least_32_chars',
-    // Gmail SMTP — use an App Password (Google Account → Security → App passwords), not the normal login password.
-    // Port 465 = SMTPS; 587 = STARTTLS.
-    'smtp_host'  => 'smtp.gmail.com',
-    'smtp_port'  => 465,
-    'smtp_user'  => 'baniyar208@gmail.com',
-    'smtp_pass'  => '',
-    'smtp_from'  => 'baniyar208@gmail.com',
-    'smtp_from_name' => 'アダルサ (Adarsha)',
+    // Hostinger Domain SMTP (smtp.hostinger.com:465 SMTPS, or 587 STARTTLS) or Gmail App Password.
+    // Also configurable in Admin → Restaurant Settings → SMTP Mail Notifications.
+    'smtp_host'       => 'smtp.hostinger.com',
+    'smtp_port'       => 465,
+    'smtp_encryption' => 'smtps',
+    'smtp_user'       => 'info@adarsha.jp',
+    'smtp_pass'       => '',
+    'smtp_from'       => 'info@adarsha.jp',
+    'smtp_from_name'  => 'アダルサ (Adarsha)',
+    'smtp_reply_to'   => 'info@adarsha.jp',
+    'mail_notify_to'  => 'info@adarsha.jp',
     // Used only when SMTP is not configured. Must be a mailbox on this Hostinger domain.
-    'mail_from'  => 'noreply@adarsha.jp',
+    'mail_from'       => 'info@adarsha.jp',
 ];

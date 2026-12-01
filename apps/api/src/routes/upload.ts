@@ -30,9 +30,15 @@ router.post('/', requireStaff, upload.single('image'), async (req, res) => {
   const extension = detectImageExtension(req.file.buffer);
   if (!extension) throw new AppError(415, 'UNSUPPORTED_FILE', 'Only JPEG, PNG and WebP images are allowed');
 
-  const filename = `${Date.now()}-${crypto.randomBytes(8).toString('hex')}${extension}`;
+  const digest = crypto.createHash('sha256').update(req.file.buffer).digest('hex');
+  const filename = `${digest}${extension}`;
   await fs.mkdir(config.uploadDir, { recursive: true });
-  await fs.writeFile(path.join(config.uploadDir, filename), req.file.buffer);
+  const targetPath = path.join(config.uploadDir, filename);
+  try {
+    await fs.writeFile(targetPath, req.file.buffer, { flag: 'wx' });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+  }
 
   res.status(201).json({ imageUrl: `/uploads/${filename}` });
 });

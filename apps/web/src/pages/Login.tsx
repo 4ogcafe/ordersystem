@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { apiFetch, errorMessage } from '../lib/api';
-import { setStaffSession, clearStaffSession } from '../lib/auth-storage';
+import { clearStaffSession } from '../lib/auth-storage';
 import { ShieldCheck, Info } from 'lucide-react';
 
 type Role = 'ADMIN' | 'STAFF' | 'KITCHEN';
@@ -36,9 +36,6 @@ export default function Login() {
       .then(data => {
         if (data?.user) {
           setCurrent(data.user);
-          if (data.token) {
-            setStaffSession(data.token, data.user, false);
-          }
         } else {
           setCurrent(null);
         }
@@ -74,9 +71,6 @@ export default function Login() {
       }
       const data = await res.json();
       const user = data.user as SessionUser;
-      if (data.token) {
-        setStaffSession(data.token, user, rememberMe);
-      }
       const destination = homeFor(user.role);
       window.location.assign(destination);
     } catch {
@@ -94,14 +88,6 @@ export default function Login() {
         <h1 style={{ fontSize: '1.5rem', fontWeight: 'bold', margin: '0 0 0.25rem', textAlign: 'center' }}>Staff Login</h1>
         <p style={{ margin: '0 0 1.25rem', textAlign: 'center', color: '#6b7280', fontSize: '0.875rem' }}>
           For admin, staff and kitchen accounts.
-          {import.meta.env.DEV && (
-            <>
-              <br />
-              <span style={{ fontSize: '0.78rem', color: '#9a3412' }}>
-                Local default: admin@example.com / admin121
-              </span>
-            </>
-          )}
         </p>
 
         {reason === 'idle_timeout' && (

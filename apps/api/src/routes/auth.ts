@@ -21,12 +21,28 @@ const loginSchema = z.object({
 let dummyHash: string | undefined;
 const getDummyHash = async () => (dummyHash ??= await bcrypt.hash('not-a-real-password', 12));
 
+function canonicalLimiterEmail(raw: unknown): string {
+  return String(raw ?? '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toLowerCase()
+    .slice(0, 254);
+}
+
 const loginLimiter = rateLimit({
   windowMs: LOGIN_WINDOW_MS,
   max: LOGIN_MAX_ATTEMPTS,
   // Lock out after repeated wrong passwords (PRD FR-A1), not after normal successful logins.
   failuresOnly: true,
-  key: (req) => `${req.ip}|${String(req.body?.email ?? '').trim().toLowerCase()}`,
+  key: (req) => `${req.ip}|${canonicalLimiterEmail(req.body?.email)}`,
+});
+
+const loginIpLimiter = rateLimit({
+  windowMs: LOGIN_WINDOW_MS,
+  max: LOGIN_MAX_ATTEMPTS * 3,
+  failuresOnly: true,
+  key: (req) => `staff-ip:${req.ip ?? 'unknown'}`,
 });
 
 async function findStaffByEmail(emailRaw: string) {
@@ -56,7 +72,7 @@ async function findStaffByEmail(emailRaw: string) {
   } : null;
 }
 
-router.post('/login', loginLimiter, async (req, res) => {
+router.post('/login', loginIpLimiter, loginLimiter, async (req, res) => {
   const { email, password } = loginSchema.parse(req.body);
   const user = await findStaffByEmail(email);
   const passwordMatches = await bcrypt.compare(password, user?.passwordHash ?? (await getDummyHash()));

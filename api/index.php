@@ -8,11 +8,12 @@ date_default_timezone_set('Asia/Tokyo');
 
 // Global Exception Handler: ensure all uncaught exceptions return JSON, not HTML 500 error pages
 set_exception_handler(function (Throwable $e) {
+    error_log('[adarsha-api] Uncaught exception: ' . $e->getMessage());
     http_response_code(500);
     echo json_encode([
         'error' => [
             'code' => 'INTERNAL_SERVER_ERROR',
-            'message' => $e->getMessage(),
+            'message' => 'An unexpected server error occurred.',
         ],
     ]);
     exit;
@@ -20,6 +21,8 @@ set_exception_handler(function (Throwable $e) {
 
 // 1. CORS & Response Headers
 header('Content-Type: application/json; charset=utf-8');
+header('X-Content-Type-Options: nosniff');
+header('X-Frame-Options: SAMEORIGIN');
 header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0, post-check=0, pre-check=0');
 header('Pragma: no-cache');
 header('Expires: Thu, 01 Jan 1970 00:00:00 GMT');
@@ -28,20 +31,22 @@ $allowedOrigins = [
     'https://adarsha.jp',
     'https://www.adarsha.jp',
     'https://order.adarsha.jp',
-    'http://localhost:5173',
-    'http://localhost:4000',
-    'http://localhost:3000',
 ];
+$serverHost = strtolower((string)($_SERVER['HTTP_HOST'] ?? ''));
+$isLocalHost = str_starts_with($serverHost, 'localhost') || str_starts_with($serverHost, '127.0.0.1');
 
 $isAllowedOrigin = false;
 if ($origin !== '') {
-    if (in_array($origin, $allowedOrigins, true) || preg_match('/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/', $origin)) {
+    if (in_array($origin, $allowedOrigins, true)) {
+        $isAllowedOrigin = true;
+    } elseif ($isLocalHost && preg_match('/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/', $origin)) {
         $isAllowedOrigin = true;
     } else {
         $parsed = parse_url($origin);
+        $scheme = strtolower((string)($parsed['scheme'] ?? ''));
         $host = strtolower((string)($parsed['host'] ?? ''));
-        // Any first-party subdomain (order., kitchen., staging., …)
-        if ($host === 'adarsha.jp' || preg_match('/(^|\.)adarsha\.jp$/', $host)) {
+        // Any first-party HTTPS subdomain (order., kitchen., staging., …)
+        if ($scheme === 'https' && ($host === 'adarsha.jp' || preg_match('/(^|\.)adarsha\.jp$/', $host))) {
             $isAllowedOrigin = true;
         }
     }
@@ -75,7 +80,6 @@ if ($normalizedPath === '/api' || $normalizedPath === '/api/health' || $normaliz
         'status' => 'ok',
         'message' => 'Adarsha API Gateway is alive',
         'domain' => 'adarsha.jp',
-        'php_version' => PHP_VERSION,
         'timestamp' => date('c'),
     ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
     exit;
@@ -142,7 +146,7 @@ foreach ($laravelEnvPaths as $envPath) {
         $envMap[$ek] = $ev;
     }
     // Always surface bootstrap / mail secrets so live recovery works even when JWT is already set.
-    foreach (['ADMIN_BOOTSTRAP_EMAIL', 'ADMIN_BOOTSTRAP_PASSWORD', 'MAIL_USERNAME', 'MAIL_PASSWORD', 'MAIL_HOST', 'MAIL_PORT', 'MAIL_FROM_ADDRESS', 'MAIL_FROM_NAME'] as $bootstrapKey) {
+    foreach (['ADMIN_BOOTSTRAP_EMAIL', 'ADMIN_BOOTSTRAP_PASSWORD', 'MAIL_USERNAME', 'MAIL_PASSWORD', 'MAIL_HOST', 'MAIL_PORT', 'MAIL_ENCRYPTION', 'MAIL_FROM_ADDRESS', 'MAIL_FROM_NAME', 'MAIL_NOTIFY_ADDRESS'] as $bootstrapKey) {
         if (empty($envMap[$bootstrapKey])) continue;
         if (getenv($bootstrapKey) === false || getenv($bootstrapKey) === '') {
             putenv($bootstrapKey . '=' . $envMap[$bootstrapKey]);
@@ -181,10 +185,14 @@ foreach ($laravelEnvPaths as $envPath) {
     break;
 }
 
-// Persist config outside web root so future Git deploys never lose credentials
+// Persist config outside web root (excluding temporary bootstrap credentials) with strict 0600 permissions
 $outsideConfig = dirname(__DIR__, 2) . '/adarsha-config.php';
 if (!empty($config['db_pass']) && !empty($config['jwt_secret']) && !is_file($outsideConfig)) {
-    @file_put_contents($outsideConfig, "<?php\n// Auto-persisted outside web root for secure deployment\nreturn " . var_export($config, true) . ";\n");
+    $persistConfig = $config;
+    unset($persistConfig['admin_bootstrap_email'], $persistConfig['admin_bootstrap_password']);
+    if (@file_put_contents($outsideConfig, "<?php\n// Auto-persisted outside web root for secure deployment\nreturn " . var_export($persistConfig, true) . ";\n") !== false) {
+        @chmod($outsideConfig, 0600);
+    }
 }
 
 $cfg = function (string $key, $default = null) use ($config) {
@@ -199,8 +207,8 @@ $cfg = function (string $key, $default = null) use ($config) {
 };
 
 $dbHost = $cfg('db_host', 'localhost');
-$dbName = $cfg('db_name', 'u309882766_adarsha_db');
-$dbUser = $cfg('db_user', 'u309882766_adarshaRestro');
+$dbName = $cfg('db_name', 'adarsha_db');
+$dbUser = $cfg('db_user', 'adarsha_user');
 $dbPass = (string)$cfg('db_pass', '');
 $jwtSecret = (string)$cfg('jwt_secret', '');
 if (strlen($jwtSecret) < 32) {
@@ -281,8 +289,12 @@ function ensureDefaultDatabaseData(PDO $pdo): array {
         }
 
         // Recovery: ADMIN_BOOTSTRAP_* env, or admin_bootstrap_* in config.php.
-        // If every ADMIN is inactive, fall back to admin121 once so the site is not locked out.
+        // Never use hardcoded fallback credentials.
         $bootstrapPassword = trim((string)(getenv('ADMIN_BOOTSTRAP_PASSWORD') ?: ($_ENV['ADMIN_BOOTSTRAP_PASSWORD'] ?? '')));
+        $bootstrapEnabled = strtolower(trim((string)(getenv('ADMIN_BOOTSTRAP_ENABLED') ?: ($_ENV['ADMIN_BOOTSTRAP_ENABLED'] ?? ''))));
+        if (!in_array($bootstrapEnabled, ['1', 'true', 'yes', 'on'], true)) {
+            $bootstrapPassword = '';
+        }
         $bootstrapEmail = strtolower(trim((string)(
             getenv('ADMIN_BOOTSTRAP_EMAIL')
             ?: ($_ENV['ADMIN_BOOTSTRAP_EMAIL'] ?? 'admin@adarsha.jp')
@@ -296,41 +308,37 @@ function ensureDefaultDatabaseData(PDO $pdo): array {
         } catch (Throwable $e) {
             $activeAdmins = 0;
         }
-        if ($bootstrapPassword === '' && $activeAdmins === 0) {
-            $bootstrapPassword = 'admin121';
+        // Recovery bootstrap is only allowed when there is no active admin account.
+        if ($activeAdmins > 0) {
+            $bootstrapPassword = '';
         }
         if ($bootstrapPassword !== '' && strlen($bootstrapPassword) >= 8) {
-            $emails = array_values(array_unique([$bootstrapEmail, 'admin@adarsha.jp', 'admin@example.com', 'info@adarsha.jp']));
-            foreach ($emails as $email) {
-                if ($email === '') continue;
-                // When admins already exist, only repair the configured bootstrap email.
-                if ($activeAdmins > 0 && $email !== $bootstrapEmail) continue;
-                $find = $pdo->prepare('SELECT id, passwordHash, isActive, role FROM `User` WHERE LOWER(email) = ? LIMIT 1');
-                $find->execute([$email]);
-                $row = $find->fetch();
-                if ($row && !empty($row['id'])) {
-                    $alreadyOk = !empty($row['isActive'])
-                        && ($row['role'] ?? '') === 'ADMIN'
-                        && !empty($row['passwordHash'])
-                        && password_verify($bootstrapPassword, $row['passwordHash']);
-                    if ($alreadyOk) continue;
+            $find = $pdo->prepare('SELECT id, passwordHash, isActive, role FROM `User` WHERE LOWER(email) = ? LIMIT 1');
+            $find->execute([$bootstrapEmail]);
+            $row = $find->fetch();
+            if ($row && !empty($row['id'])) {
+                $alreadyOk = !empty($row['isActive'])
+                    && ($row['role'] ?? '') === 'ADMIN'
+                    && !empty($row['passwordHash'])
+                    && password_verify($bootstrapPassword, $row['passwordHash']);
+                if (!$alreadyOk) {
                     $hash = password_hash($bootstrapPassword, PASSWORD_BCRYPT);
                     $upd = $pdo->prepare('UPDATE `User` SET passwordHash = ?, isActive = 1, role = ?, updatedAt = ? WHERE id = ?');
                     $upd->execute([$hash, 'ADMIN', $now, $row['id']]);
-                    $seeded['bootstrapped_admin'] = $email;
-                    try {
-                        $pdo->prepare("DELETE FROM RateLimit WHERE keyStr LIKE 'login_staff%'")->execute();
-                    } catch (Throwable $e) {}
-                } elseif ($email === $bootstrapEmail) {
-                    $hash = password_hash($bootstrapPassword, PASSWORD_BCRYPT);
-                    $newId = 'usr_bootstrap_' . substr(bin2hex(random_bytes(8)), 0, 12);
-                    $ins = $pdo->prepare('INSERT INTO `User` (id, email, name, role, isActive, passwordHash, createdAt, updatedAt) VALUES (?, ?, ?, ?, 1, ?, ?, ?)');
-                    $ins->execute([$newId, $email, 'Adarsha Admin', 'ADMIN', $hash, $now, $now]);
-                    $seeded['created_bootstrap_admin'] = $email;
+                    $seeded['bootstrapped_admin'] = $bootstrapEmail;
                     try {
                         $pdo->prepare("DELETE FROM RateLimit WHERE keyStr LIKE 'login_staff%'")->execute();
                     } catch (Throwable $e) {}
                 }
+            } else {
+                $hash = password_hash($bootstrapPassword, PASSWORD_BCRYPT);
+                $newId = 'usr_bootstrap_' . substr(bin2hex(random_bytes(8)), 0, 12);
+                $ins = $pdo->prepare('INSERT INTO `User` (id, email, name, role, isActive, passwordHash, createdAt, updatedAt) VALUES (?, ?, ?, ?, 1, ?, ?, ?)');
+                $ins->execute([$newId, $bootstrapEmail, 'Adarsha Admin', 'ADMIN', $hash, $now, $now]);
+                $seeded['created_bootstrap_admin'] = $bootstrapEmail;
+                try {
+                    $pdo->prepare("DELETE FROM RateLimit WHERE keyStr LIKE 'login_staff%'")->execute();
+                } catch (Throwable $e) {}
             }
         }
 
@@ -1297,14 +1305,16 @@ function runDatabaseMigrations(PDO $pdo): array {
         }
     }
 
-    // Auto-seed table QR codes for all branches
+    // Auto-seed table QR codes for all branches (only with a real server secret)
     try {
-        ensureStoreTableQrCodes($pdo, $GLOBALS['jwtSecret'] ?? 'adarsha_qr_secret_salt_2026');
+        $qrSeedSecret = (string)($GLOBALS['jwtSecret'] ?? '');
+        if (strlen($qrSeedSecret) >= 32) {
+            ensureStoreTableQrCodes($pdo, $qrSeedSecret);
+        }
     } catch (Exception $e) {}
 
-    // Drop legacy dining tables if they exist
+    // Drop legacy dining tables if they exist (never drop active TableSession!)
     try { $pdo->exec("DROP TABLE IF EXISTS `_CustomerToTableSession`"); } catch (Exception $e) {}
-    try { $pdo->exec("DROP TABLE IF EXISTS `TableSession`"); } catch (Exception $e) {}
     try { $pdo->exec("DROP TABLE IF EXISTS `DiningTable`"); } catch (Exception $e) {}
 
     // Ensure missing columns exist in existing tables
@@ -1653,39 +1663,47 @@ function runDatabaseMigrations(PDO $pdo): array {
     ];
 }
 
-// Auto-run migrations if Settings, BlogPost, RateLimit, or Customer security columns are missing
-try {
-    $pdo->query('SELECT 1 FROM `Settings` LIMIT 1');
-    $pdo->query('SELECT 1 FROM `BlogPost` LIMIT 1');
-    $pdo->query('SELECT `isEmailVerified`, `verificationAttempts` FROM `Customer` LIMIT 1');
-    $pdo->query('SELECT 1 FROM `RateLimit` LIMIT 1');
-    // About page image columns were added later — force migrate when absent
-    $pdo->query('SELECT `aboutHeroImage`, `aboutSpiceImage`, `aboutChefImage` FROM `Settings` LIMIT 1');
-} catch (Exception $e) {
-    runDatabaseMigrations($pdo);
+// Optional auto-migrate for controlled environments only.
+$allowAutoMigrate = strtolower(trim((string)(getenv('ALLOW_AUTO_MIGRATE') ?: ($_ENV['ALLOW_AUTO_MIGRATE'] ?? ''))));
+if (in_array($allowAutoMigrate, ['1', 'true', 'yes', 'on'], true)) {
+    try {
+        $pdo->query('SELECT 1 FROM `Settings` LIMIT 1');
+        $pdo->query('SELECT 1 FROM `BlogPost` LIMIT 1');
+        $pdo->query('SELECT `isEmailVerified`, `verificationAttempts` FROM `Customer` LIMIT 1');
+        $pdo->query('SELECT 1 FROM `RateLimit` LIMIT 1');
+        // About page image columns were added later — force migrate when absent
+        $pdo->query('SELECT `aboutHeroImage`, `aboutSpiceImage`, `aboutChefImage` FROM `Settings` LIMIT 1');
+    } catch (Exception $e) {
+        runDatabaseMigrations($pdo);
+    }
 }
 
-// Keep expanding the dine-in catalog (INSERT IGNORE) even on already-seeded databases
-try {
-    ensureDefaultDatabaseData($pdo);
-} catch (Throwable $e) {}
+// Optional auto-seed for controlled environments only.
+$allowAutoSeed = strtolower(trim((string)(getenv('ALLOW_AUTO_SEED') ?: ($_ENV['ALLOW_AUTO_SEED'] ?? ''))));
+if (in_array($allowAutoSeed, ['1', 'true', 'yes', 'on'], true)) {
+    try {
+        ensureDefaultDatabaseData($pdo);
+    } catch (Throwable $e) {}
+}
 
-// Keep About page images filled (idempotent) so /about never falls back to missing bg-hero-img.webp
-try {
-    $pdo->exec("UPDATE `Settings` SET `aboutHeroImage` = '/uploads/1792268627977-04a9cb4d784139f9.jpg' WHERE `aboutHeroImage` IS NULL OR `aboutHeroImage` = '' OR `aboutHeroImage` LIKE '%bg-hero-img%'");
-    $pdo->exec("UPDATE `Settings` SET `aboutSpiceImage` = '/uploads/1792845269-3c46d03a68dd8916.webp' WHERE `aboutSpiceImage` IS NULL OR `aboutSpiceImage` = '' OR `aboutSpiceImage` LIKE '%bg-hero-img%'");
-    $pdo->exec("UPDATE `Settings` SET `aboutChefImage` = '/uploads/1792268800986-e39305dca03d0356.jpg' WHERE `aboutChefImage` IS NULL OR `aboutChefImage` = '' OR `aboutChefImage` LIKE '%bg-hero-img%'");
-    $secStmt = $pdo->prepare('SELECT publicKey FROM AppSecret WHERE id = ?');
-    $secStmt->execute(['PAGE_SETTINGS_EXT']);
-    $secRow = $secStmt->fetch();
-    $ext = ($secRow && !empty($secRow['publicKey'])) ? (json_decode($secRow['publicKey'], true) ?: []) : [];
-    $storyImg = isset($ext['aboutStoryImage']) ? (string)$ext['aboutStoryImage'] : '';
-    if ($storyImg === '' || stripos($storyImg, 'bg-hero-img') !== false) {
-        $ext['aboutStoryImage'] = '/uploads/1792268554871-2f79adbc5cc35dfe.webp';
-        $upsert = $pdo->prepare('INSERT INTO AppSecret (id, publicKey, privateKey) VALUES (?, ?, "") ON DUPLICATE KEY UPDATE publicKey = VALUES(publicKey)');
-        $upsert->execute(['PAGE_SETTINGS_EXT', json_encode($ext, JSON_UNESCAPED_UNICODE)]);
-    }
-} catch (Throwable $e) {}
+// Keep About page images filled (run only during migration, not every request)
+function ensureAboutImagesFallback(PDO $pdo): void {
+    try {
+        $pdo->exec("UPDATE `Settings` SET `aboutHeroImage` = '/uploads/1792268627977-04a9cb4d784139f9.jpg' WHERE `aboutHeroImage` IS NULL OR `aboutHeroImage` = '' OR `aboutHeroImage` LIKE '%bg-hero-img%'");
+        $pdo->exec("UPDATE `Settings` SET `aboutSpiceImage` = '/uploads/1792845269-3c46d03a68dd8916.webp' WHERE `aboutSpiceImage` IS NULL OR `aboutSpiceImage` = '' OR `aboutSpiceImage` LIKE '%bg-hero-img%'");
+        $pdo->exec("UPDATE `Settings` SET `aboutChefImage` = '/uploads/1792268800986-e39305dca03d0356.jpg' WHERE `aboutChefImage` IS NULL OR `aboutChefImage` = '' OR `aboutChefImage` LIKE '%bg-hero-img%'");
+        $secStmt = $pdo->prepare('SELECT publicKey FROM AppSecret WHERE id = ?');
+        $secStmt->execute(['PAGE_SETTINGS_EXT']);
+        $secRow = $secStmt->fetch();
+        $ext = ($secRow && !empty($secRow['publicKey'])) ? (json_decode($secRow['publicKey'], true) ?: []) : [];
+        $storyImg = isset($ext['aboutStoryImage']) ? (string)$ext['aboutStoryImage'] : '';
+        if ($storyImg === '' || stripos($storyImg, 'bg-hero-img') !== false) {
+            $ext['aboutStoryImage'] = '/uploads/1792268554871-2f79adbc5cc35dfe.webp';
+            $upsert = $pdo->prepare('INSERT INTO AppSecret (id, publicKey, privateKey) VALUES (?, ?, "") ON DUPLICATE KEY UPDATE publicKey = VALUES(publicKey)');
+            $upsert->execute(['PAGE_SETTINGS_EXT', json_encode($ext, JSON_UNESCAPED_UNICODE)]);
+        }
+    } catch (Throwable $e) {}
+}
 
 // -------------------------------------------------------------
 // Self-cleanup: one canonical food-image store = {project}/uploads/
@@ -1835,7 +1853,7 @@ function cleanupLegacyDuplicateLocations(): void {
         }
     }
 }
-cleanupLegacyDuplicateLocations();
+// Legacy cleanup runs only on POST /migrate, never on hot API requests.
 
 // 3. Routing
 $requestUri = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
@@ -1882,6 +1900,7 @@ if (
             $mime = 'image/png';
         }
         header('Content-Type: ' . $mime);
+        header('X-Content-Type-Options: nosniff');
         header('Cache-Control: public, max-age=31536000, immutable');
         header('Content-Length: ' . filesize($servePath));
         readfile($servePath);
@@ -1897,10 +1916,11 @@ if (
 }
 
 // -------------------------------------------------------------
-// Endpoint: GET|POST /migrate (Execute complete DB migrations)
+// Endpoint: POST /migrate (Execute complete DB migrations; POST-only to prevent CSRF)
 // -------------------------------------------------------------
-if (($method === 'GET' || $method === 'POST') && ($subPath === '/migrate' || $subPath === '/migrate/')) {
+if ($method === 'POST' && ($subPath === '/migrate' || $subPath === '/migrate/')) {
     requireAdminUser($jwtSecret, $pdo);
+    ensureAboutImagesFallback($pdo);
     $result = runDatabaseMigrations($pdo);
     echo json_encode([
         'success' => true,
@@ -3356,7 +3376,8 @@ if ($method === 'POST' && ($subPath === '/menu/items/import' || $subPath === '/m
                 $created++;
             }
         } catch (Exception $err) {
-            $errors[] = ['row' => $rowNumber, 'message' => $err->getMessage() ?: 'Could not save'];
+            error_log('[adarsha-api] MENU_IMPORT_ROW_FAILED row ' . $rowNumber . ': ' . $err->getMessage());
+            $errors[] = ['row' => $rowNumber, 'message' => '保存に失敗しました。入力形式をご確認ください。'];
         }
     }
 
@@ -3597,6 +3618,14 @@ if ($method === 'GET' && ($subPath === '/stores/nearest' || $subPath === '/store
 }
 
 if ($method === 'GET' && ($subPath === '/stores/geocode' || $subPath === '/stores/geocode/')) {
+    $ip = $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0';
+    $rlGeo = checkRateLimit($pdo, 'geocode_ip', $ip, 30, 300, 300);
+    if (!$rlGeo['allowed']) {
+        http_response_code(429);
+        echo json_encode(['error' => ['code' => 'RATE_LIMITED', 'message' => 'しばらく時間をおいて再度お試しください。']]);
+        exit;
+    }
+    recordRateLimitFailure($pdo, 'geocode_ip', $ip, 30, 300, 300);
     $q = trim((string)($_GET['q'] ?? ''));
     if (mb_strlen($q) < 3) {
         http_response_code(400);
@@ -3961,10 +3990,16 @@ if ($method === 'POST' && ($subPath === '/upload' || $subPath === '/upload/')) {
         @mkdir($uploadDir, 0755, true);
     }
 
-    $filename = time() . '-' . bin2hex(random_bytes(8)) . $ext;
+    $sha = hash_file('sha256', $file['tmp_name']);
+    if (!$sha) {
+        http_response_code(500);
+        echo json_encode(['error' => ['code' => 'UPLOAD_FAILED', 'message' => 'Failed to fingerprint uploaded file']]);
+        exit;
+    }
+    $filename = $sha . $ext;
     $destination = $uploadDir . '/' . $filename;
 
-    if (!move_uploaded_file($file['tmp_name'], $destination)) {
+    if (!is_file($destination) && !move_uploaded_file($file['tmp_name'], $destination)) {
         http_response_code(500);
         echo json_encode(['error' => ['code' => 'UPLOAD_FAILED', 'message' => 'Failed to save uploaded file']]);
         exit;
@@ -4077,6 +4112,29 @@ if ($method === 'PUT' && ($subPath === '/settings' || $subPath === '/settings/')
     $colStmt = $pdo->prepare('SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = "Settings" AND TABLE_SCHEMA = DATABASE()');
     $colStmt->execute();
     $validCols = $colStmt->fetchAll(PDO::FETCH_COLUMN);
+
+    $imageFields = [
+        'aboutHeroImage', 'aboutStoryImage', 'aboutSpiceImage', 'aboutChefImage',
+        'contactHeroImage', 'menuLunchHeroImage', 'menuTakeoutHeroImage', 'menuGrandHeroImage',
+        'footerLogo', 'newsletterBgImage',
+    ];
+    foreach ($imageFields as $imgField) {
+        if (isset($input[$imgField]) && trim((string)$input[$imgField]) !== '' && !isSafePageImage((string)$input[$imgField])) {
+            http_response_code(400);
+            echo json_encode(['error' => ['code' => 'VALIDATION_ERROR', 'message' => "Invalid image URL for {$imgField}"]]);
+            exit;
+        }
+    }
+    foreach (['mapUrl', 'googleMapsLink', 'storeReviewLink', 'publicSiteUrl'] as $urlField) {
+        if (isset($input[$urlField]) && trim((string)$input[$urlField]) !== '') {
+            $u = trim((string)$input[$urlField]);
+            if (preg_match('/[\s\'"<>()\\\\]/', $u) || strncmp($u, 'https://', 8) !== 0) {
+                http_response_code(400);
+                echo json_encode(['error' => ['code' => 'VALIDATION_ERROR', 'message' => "Invalid https URL for {$urlField}"]]);
+                exit;
+            }
+        }
+    }
 
     foreach ($input as $k => $v) {
         if (!in_array($k, $validCols, true) || $k === 'id') continue;
@@ -4221,13 +4279,13 @@ function generatePickupSlots(array $settings, string $fulfillment = 'PICKUP'): a
 }
 
 function computeOrderQuote(PDO $pdo, array $input, ?array $customer, array $settings): array {
+    $maxServerOptionAdjustPerItem = 8000;
     $rawItems = isset($input['items']) && is_array($input['items']) ? $input['items'] : [];
     if (empty($rawItems)) {
         throw new Exception('カートに商品がありません。', 400);
     }
 
     $quantities = [];
-    $optionAdjusts = [];
     $optionsByItemId = [];
 
     foreach ($rawItems as $req) {
@@ -4235,10 +4293,6 @@ function computeOrderQuote(PDO $pdo, array $input, ?array $customer, array $sett
         if ($itemId === '') continue;
         $qty = max(1, min(20, (int)($req['quantity'] ?? 1)));
         $quantities[$itemId] = ($quantities[$itemId] ?? 0) + $qty;
-        if (isset($req['optionAdjust'])) {
-            // Option adjustments cannot be negative (prevent client price tampering)
-            $optionAdjusts[$itemId] = max(0, (int)$req['optionAdjust']);
-        }
         if (isset($req['options']) && is_array($req['options'])) {
             $optionsByItemId[$itemId] = $req['options'];
         }
@@ -4257,6 +4311,32 @@ function computeOrderQuote(PDO $pdo, array $input, ?array $customer, array $sett
         $dbItems[$row['id']] = $row;
     }
 
+    // Build authoritative option price lookup per item (itemId + groupId + optionId).
+    $optionPriceByItem = [];
+    try {
+        $optStmt = $pdo->prepare("
+            SELECT mog.A AS itemId, og.id AS groupId, og.options AS optionsJson
+            FROM _MenuItemToOptionGroup mog
+            JOIN OptionGroup og ON og.id = mog.B
+            WHERE mog.A IN ($inClause)
+        ");
+        $optStmt->execute($itemIds);
+        while ($opt = $optStmt->fetch()) {
+            $itemId = (string)($opt['itemId'] ?? '');
+            $groupId = (string)($opt['groupId'] ?? '');
+            if ($itemId === '' || $groupId === '') continue;
+            $groupOptions = json_decode((string)($opt['optionsJson'] ?? ''), true);
+            if (!is_array($groupOptions)) continue;
+            foreach ($groupOptions as $groupOpt) {
+                if (!is_array($groupOpt)) continue;
+                $optId = trim((string)($groupOpt['id'] ?? ''));
+                if ($optId === '') continue;
+                $priceAdjust = max(0, (int)($groupOpt['priceAdjust'] ?? 0));
+                $optionPriceByItem[$itemId]["{$groupId}:{$optId}"] = $priceAdjust;
+            }
+        }
+    } catch (Throwable $e) {}
+
     $lines = [];
     $subtotal = 0;
 
@@ -4270,8 +4350,22 @@ function computeOrderQuote(PDO $pdo, array $input, ?array $customer, array $sett
             throw new Exception("「{$name}」は現在ご注文いただけません。カートから削除してください。", 409);
         }
 
-        // Unit price cannot be lower than the base price
-        $optAdj = max(0, (int)($optionAdjusts[$id] ?? 0));
+        // Unit price is derived from base price + server-validated option adjustments only.
+        $optAdj = 0;
+        $selectedOptions = $optionsByItemId[$id] ?? [];
+        if (is_array($selectedOptions) && !empty($optionPriceByItem[$id])) {
+            foreach ($selectedOptions as $selected) {
+                if (!is_array($selected)) continue;
+                $groupId = trim((string)($selected['groupId'] ?? ''));
+                $optionId = trim((string)($selected['optionId'] ?? ''));
+                if ($groupId === '' || $optionId === '') continue;
+                $lookupKey = "{$groupId}:{$optionId}";
+                if (isset($optionPriceByItem[$id][$lookupKey])) {
+                    $optAdj += (int)$optionPriceByItem[$id][$lookupKey];
+                }
+            }
+        }
+        $optAdj = max(0, min($maxServerOptionAdjustPerItem, $optAdj));
         $unitPrice = max((int)$it['price'], (int)$it['price'] + $optAdj);
         $lineTotal = $unitPrice * $qty;
         $subtotal += $lineTotal;
@@ -4518,7 +4612,7 @@ if ($method === 'POST' && ($subPath === '/orders/quote' || $subPath === '/orders
         $quote = computeOrderQuote($pdo, $input, $customer, $settings);
     } catch (Exception $e) {
         http_response_code($e->getCode() >= 400 && $e->getCode() < 600 ? $e->getCode() : 400);
-        echo json_encode(['error' => ['code' => 'QUOTE_FAILED', 'message' => $e->getMessage()]]);
+        echo json_encode(['error' => ['code' => 'QUOTE_FAILED', 'message' => 'お見積もりを計算できませんでした。入力内容をご確認ください。']], JSON_UNESCAPED_UNICODE);
         exit;
     }
 
@@ -4555,6 +4649,15 @@ if ($method === 'POST' && ($subPath === '/orders' || $subPath === '/orders/')) {
         echo json_encode(['token' => $fakeToken]);
         exit;
     }
+
+    $orderIp = $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0';
+    $rlOrder = checkRateLimit($pdo, 'order_ip', $orderIp, 120, 3600, 300);
+    if (!$rlOrder['allowed']) {
+        http_response_code(429);
+        echo json_encode(['error' => ['code' => 'RATE_LIMITED', 'message' => 'ただいま注文が集中しています。しばらくしてから再度お試しください。']]);
+        exit;
+    }
+    recordRateLimitFailure($pdo, 'order_ip', $orderIp, 120, 3600, 300);
 
     $customer = getOptionalCustomer($jwtSecret, $pdo);
     $sStmt = $pdo->query('SELECT * FROM Settings LIMIT 1');
@@ -4639,16 +4742,17 @@ if ($method === 'POST' && ($subPath === '/orders' || $subPath === '/orders/')) {
             exit;
         }
 
-        // Verify the QR record is still active in DB
-        $tStmt = $pdo->prepare('SELECT isActive FROM TableQrCode WHERE qrCode = ? LIMIT 1');
-        $tStmt->execute([$qrPayload['qrCode']]);
+        // Verify the QR record still exists and is active/unexpired in DB (fail closed)
+        $tStmt = $pdo->prepare('SELECT isActive, expiresAt FROM TableQrCode WHERE qrCode = ? LIMIT 1');
+        $tStmt->execute([(string)($qrPayload['qrCode'] ?? '')]);
         $tRow = $tStmt->fetch();
-        if ($tRow && empty($tRow['isActive'])) {
-            http_response_code(403);
+        $tExpired = $tRow && !empty($tRow['expiresAt']) && strtotime((string)$tRow['expiresAt']) < time();
+        if (!$tRow || empty($tRow['isActive']) || $tExpired) {
+            http_response_code(401);
             echo json_encode([
                 'error' => [
                     'code' => 'QR_DISABLED',
-                    'message' => 'このお席のQRコードは現在無効化されています。店員にお声がけください。'
+                    'message' => 'このお席のQRコードは無効化または更新されました。最新のQRコードをスキャンしてください。'
                 ]
             ], JSON_UNESCAPED_UNICODE);
             exit;
@@ -4706,7 +4810,7 @@ if ($method === 'POST' && ($subPath === '/orders' || $subPath === '/orders/')) {
         $quote = computeOrderQuote($pdo, $input, $customer, $settings);
     } catch (Exception $e) {
         http_response_code($e->getCode() >= 400 && $e->getCode() < 600 ? $e->getCode() : 400);
-        echo json_encode(['error' => ['code' => 'QUOTE_FAILED', 'message' => $e->getMessage()]]);
+        echo json_encode(['error' => ['code' => 'QUOTE_FAILED', 'message' => 'お見積もりを計算できませんでした。入力内容をご確認ください。']], JSON_UNESCAPED_UNICODE);
         exit;
     }
 
@@ -4790,23 +4894,57 @@ if ($method === 'POST' && ($subPath === '/orders' || $subPath === '/orders/')) {
         }
 
         if ($customerId && $quote['pointsUsed'] > 0) {
-            $pdo->prepare('UPDATE Customer SET points = GREATEST(0, points - ?) WHERE id = ?')->execute([$quote['pointsUsed'], $customerId]);
+            $ptUpd = $pdo->prepare('UPDATE Customer SET points = points - ? WHERE id = ? AND points >= ?');
+            $ptUpd->execute([$quote['pointsUsed'], $customerId, $quote['pointsUsed']]);
+            if ($ptUpd->rowCount() !== 1) {
+                throw new Exception('ポイント残高が変わりました。もう一度お試しください。', 409);
+            }
             $ptId = generateUuidV4();
             $pdo->prepare('INSERT INTO PointTransaction (id, customerId, type, points, balanceAfter, orderId, orderNumber, note, createdAt) VALUES (?, ?, "REDEEM", ?, (SELECT points FROM Customer WHERE id = ?), ?, ?, "Order payment", ?)')
                 ->execute([$ptId, $customerId, -$quote['pointsUsed'], $customerId, $orderId, $orderNumber, $nowDb]);
         }
 
         if ($customerId && $quote['reward']) {
-            $pdo->prepare('UPDATE StampReward SET status = "USED", usedAt = ?, orderId = ?, orderNumber = ? WHERE id = ?')
-                ->execute([$nowDb, $orderId, $orderNumber, $quote['reward']['id']]);
+            $rwUpd = $pdo->prepare('UPDATE StampReward SET status = "USED", usedAt = ?, orderId = ?, orderNumber = ? WHERE id = ? AND customerId = ? AND status = "AVAILABLE"');
+            $rwUpd->execute([$nowDb, $orderId, $orderNumber, $quote['reward']['id'], $customerId]);
+            if ($rwUpd->rowCount() !== 1) {
+                throw new Exception('このスタンプ特典はすでにご利用済みです。', 409);
+            }
         }
 
         $pdo->commit();
     } catch (Exception $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
-        http_response_code(500);
-        echo json_encode(['error' => ['code' => 'ORDER_CREATION_FAILED', 'message' => 'ご注文を作成できませんでした: ' . $e->getMessage()]]);
+        $code = $e->getCode() === 409 ? 409 : 500;
+        http_response_code($code);
+        error_log('[adarsha-api] ORDER_CREATION_FAILED: ' . $e->getMessage());
+        echo json_encode(['error' => ['code' => 'ORDER_CREATION_FAILED', 'message' => 'ご注文を作成できませんでした。時間をおいて再度お試しください。']], JSON_UNESCAPED_UNICODE);
         exit;
+    }
+
+    try {
+        sendNewOrderNotifications($pdo, [
+            'id' => $orderId,
+            'number' => $orderNumber,
+            'token' => $token,
+            'customerName' => $name,
+            'phone' => $phone,
+            'email' => $email,
+            'note' => $note,
+            'pickupAt' => $pickupAtDt->format('c'),
+            'fulfillment' => $fulfillment,
+            'tableNumber' => $tableNumber,
+            'storeName' => $storeName,
+            'deliveryAddress' => $isDelivery && !empty($input['deliveryAddress']) ? $input['deliveryAddress'] : null,
+            'items' => $lines,
+            'subtotal' => $quote['subtotal'],
+            'tax' => $quote['tax'],
+            'deliveryFee' => $quote['deliveryFee'],
+            'pointsDiscount' => $quote['pointsDiscount'],
+            'grandTotal' => $quote['grandTotal'],
+        ]);
+    } catch (Throwable $mailErr) {
+        error_log('Adarsha new order mail notify failed: ' . $mailErr->getMessage());
     }
 
     http_response_code(201);
@@ -4887,7 +5025,7 @@ if ($method === 'GET' && preg_match('#^/orders/track/([a-zA-Z0-9_-]+)/?$#', $sub
 if ($method === 'GET' && ($subPath === '/orders/table' || $subPath === '/orders/table/')) {
     $tableNum = trim((string)($_GET['table'] ?? ''));
     $tokensParam = trim((string)($_GET['tokens'] ?? ''));
-    $tokens = array_values(array_filter(array_map('trim', explode(',', $tokensParam))));
+    $tokens = array_slice(array_values(array_filter(array_map('trim', explode(',', $tokensParam)))), 0, 50);
 
     $orders = [];
     if (!empty($tokens)) {
@@ -5111,7 +5249,8 @@ function adarshaTableLockGate(array $session, ?string $token): array {
 
 function adarshaActivateTableSession(PDO $pdo, string $storeId, string $tableNumber, string $token, string $orderId, string $actor = 'QR_CLIENT'): array {
     ensureTableSessionSchema($pdo);
-    $pdo->beginTransaction();
+    $ownsTx = !$pdo->inTransaction();
+    if ($ownsTx) $pdo->beginTransaction();
     try {
         $pdo->prepare("INSERT INTO TableSession (id, storeId, tableNumber, status, createdAt, updatedAt) VALUES (?, ?, ?, 'AVAILABLE', NOW(3), NOW(3)) ON DUPLICATE KEY UPDATE updatedAt = updatedAt")
             ->execute(['ts_' . bin2hex(random_bytes(10)), $storeId, $tableNumber]);
@@ -5119,12 +5258,12 @@ function adarshaActivateTableSession(PDO $pdo, string $storeId, string $tableNum
         $stmt->execute([$storeId, $tableNumber]);
         $session = $stmt->fetch();
         if (!$session) {
-            $pdo->rollBack();
+            if ($ownsTx && $pdo->inTransaction()) $pdo->rollBack();
             return ['ok' => false, 'code' => 'SESSION_MISSING', 'message' => 'Table session missing'];
         }
         $gate = adarshaTableLockGate($session, $token);
         if ($gate['locked']) {
-            $pdo->rollBack();
+            if ($ownsTx && $pdo->inTransaction()) $pdo->rollBack();
             return ['ok' => false, 'code' => 'TABLE_LOCKED', 'message' => 'このお席では現在、未会計の注文が進行中です。店員にお声がけください。', 'session' => $session];
         }
         $orderIds = [];
@@ -5145,10 +5284,10 @@ function adarshaActivateTableSession(PDO $pdo, string $storeId, string $tableNum
             'actor' => $actor,
             'meta' => ['orderId' => $orderId],
         ]);
-        $pdo->commit();
+        if ($ownsTx && $pdo->inTransaction()) $pdo->commit();
         return ['ok' => true];
     } catch (Throwable $e) {
-        if ($pdo->inTransaction()) $pdo->rollBack();
+        if ($ownsTx && $pdo->inTransaction()) $pdo->rollBack();
         return ['ok' => false, 'code' => 'LOCK_FAILED', 'message' => $e->getMessage()];
     }
 }
@@ -5291,12 +5430,53 @@ if ($method === 'POST' && ($subPath === '/tables/call-staff' || $subPath === '/t
     $storeId = trim((string)($input['storeId'] ?? ''));
     $reason = trim((string)($input['reason'] ?? 'CALL'));
     $note = trim((string)($input['note'] ?? ''));
+    $qrToken = trim((string)($input['qrSessionToken'] ?? $input['qrToken'] ?? ''));
+    if ($qrToken === '') $qrToken = getBearerOrCookie('kalpana_qr_session');
+    if ($qrToken === '' && !empty($_SERVER['HTTP_X_QR_SESSION'])) $qrToken = trim((string)$_SERVER['HTTP_X_QR_SESSION']);
 
     if ($tableNum === '') {
         http_response_code(400);
         echo json_encode(['error' => ['code' => 'TABLE_REQUIRED', 'message' => 'テーブル番号が指定されていません。']]);
         exit;
     }
+
+    $qrPayload = !empty($qrToken) ? verifyJwt($qrToken, $jwtSecret) : null;
+    if (!$qrPayload || ($qrPayload['typ'] ?? '') !== 'qr_session') {
+        http_response_code(403);
+        echo json_encode(['error' => ['code' => 'QR_SESSION_REQUIRED', 'message' => 'お席のQRコードを読み取ってからご利用ください。']], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+    if ((string)($qrPayload['tableNumber'] ?? '') !== $tableNum) {
+        http_response_code(403);
+        echo json_encode(['error' => ['code' => 'TABLE_MISMATCH', 'message' => 'QRのお席番号と一致しません。']], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+    if ($storeId !== '' && !empty($qrPayload['storeId']) && (string)$qrPayload['storeId'] !== $storeId) {
+        http_response_code(403);
+        echo json_encode(['error' => ['code' => 'STORE_MISMATCH', 'message' => 'QRの店舗情報と一致しません。']], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+    if (!empty($qrPayload['storeId'])) $storeId = (string)$qrPayload['storeId'];
+
+    // Ensure QR code still exists and is active/unexpired (fail closed).
+    $qStmt = $pdo->prepare('SELECT isActive, expiresAt FROM TableQrCode WHERE qrCode = ? LIMIT 1');
+    $qStmt->execute([(string)($qrPayload['qrCode'] ?? '')]);
+    $qRow = $qStmt->fetch();
+    $qExpired = $qRow && !empty($qRow['expiresAt']) && strtotime((string)$qRow['expiresAt']) < time();
+    if (!$qRow || empty($qRow['isActive']) || $qExpired) {
+        http_response_code(401);
+        echo json_encode(['error' => ['code' => 'QR_DISABLED', 'message' => 'このお席のQRコードは無効または期限切れです。店員にお声がけください。']], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    $callIp = $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0';
+    $rlCall = checkRateLimit($pdo, 'table_call_ip', $callIp, 30, 300, 300);
+    if (!$rlCall['allowed']) {
+        http_response_code(429);
+        echo json_encode(['error' => ['code' => 'RATE_LIMITED', 'message' => '少し時間をおいて再度お試しください。']]);
+        exit;
+    }
+    recordRateLimitFailure($pdo, 'table_call_ip', $callIp, 30, 300, 300);
 
     $reasonLabels = [
         'WATER' => 'お冷のおかわり',
@@ -5312,8 +5492,8 @@ if ($method === 'POST' && ($subPath === '/tables/call-staff' || $subPath === '/t
     $content = "【テーブル {$tableNum} 番席より呼出】 {$label}" . ($note ? " ({$note})" : "");
 
     try {
-        $stmt = $pdo->prepare("INSERT INTO ContactMessage (id, type, name, email, phone, message, status, createdAt, updatedAt) VALUES (?, 'RESERVATION', ?, 'table@adarsha.internal', '00-0000-0000', ?, 'UNREAD', ?, ?)");
-        $stmt->execute([$msgId, "テーブル {$tableNum} 呼出", $content, $now, $now]);
+        $stmt = $pdo->prepare("INSERT INTO ContactMessage (id, type, name, email, phone, message, isRead, createdAt) VALUES (?, 'RESERVATION', ?, 'table@adarsha.internal', '00-0000-0000', ?, 0, ?)");
+        $stmt->execute([$msgId, "テーブル {$tableNum} 呼出", $content, $now]);
     } catch (Exception $e) {}
 
     // Live floor queue for Kitchen / Cash Counter
@@ -5351,6 +5531,9 @@ if ($method === 'POST' && ($subPath === '/tables/request-bill' || $subPath === '
     $tableNum = trim((string)($input['tableNumber'] ?? ''));
     $methodType = strtoupper(trim((string)($input['paymentMethod'] ?? 'REGISTER')));
     if (!in_array($methodType, ['REGISTER', 'ONLINE'], true)) $methodType = 'REGISTER';
+    $qrToken = trim((string)($input['qrSessionToken'] ?? $input['qrToken'] ?? ''));
+    if ($qrToken === '') $qrToken = getBearerOrCookie('kalpana_qr_session');
+    if ($qrToken === '' && !empty($_SERVER['HTTP_X_QR_SESSION'])) $qrToken = trim((string)$_SERVER['HTTP_X_QR_SESSION']);
 
     if ($tableNum === '') {
         http_response_code(400);
@@ -5381,11 +5564,48 @@ if ($method === 'POST' && ($subPath === '/tables/request-bill' || $subPath === '
     }
 
     $storeId = trim((string)($input['storeId'] ?? ''));
-    $billToken = trim((string)($input['qrSessionToken'] ?? $_SERVER['HTTP_X_QR_SESSION'] ?? ''));
-    if ($storeId !== '' && $tableNum !== '' && $billToken !== '') {
+    $qrPayload = !empty($qrToken) ? verifyJwt($qrToken, $jwtSecret) : null;
+    if (!$qrPayload || ($qrPayload['typ'] ?? '') !== 'qr_session') {
+        http_response_code(403);
+        echo json_encode(['error' => ['code' => 'QR_SESSION_REQUIRED', 'message' => 'お席のQRコードを読み取ってからご利用ください。']], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+    if ((string)($qrPayload['tableNumber'] ?? '') !== $tableNum) {
+        http_response_code(403);
+        echo json_encode(['error' => ['code' => 'TABLE_MISMATCH', 'message' => 'QRのお席番号と一致しません。']], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+    if ($storeId !== '' && !empty($qrPayload['storeId']) && (string)$qrPayload['storeId'] !== $storeId) {
+        http_response_code(403);
+        echo json_encode(['error' => ['code' => 'STORE_MISMATCH', 'message' => 'QRの店舗情報と一致しません。']], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+    if (!empty($qrPayload['storeId'])) $storeId = (string)$qrPayload['storeId'];
+
+    // Ensure QR code still exists and is active/unexpired (fail closed).
+    $qStmt = $pdo->prepare('SELECT isActive, expiresAt FROM TableQrCode WHERE qrCode = ? LIMIT 1');
+    $qStmt->execute([(string)($qrPayload['qrCode'] ?? '')]);
+    $qRow = $qStmt->fetch();
+    $qExpired = $qRow && !empty($qRow['expiresAt']) && strtotime((string)$qRow['expiresAt']) < time();
+    if (!$qRow || empty($qRow['isActive']) || $qExpired) {
+        http_response_code(401);
+        echo json_encode(['error' => ['code' => 'QR_DISABLED', 'message' => 'このお席のQRコードは無効または期限切れです。店員にお声がけください。']], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    $billIp = $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0';
+    $rlBill = checkRateLimit($pdo, 'table_bill_ip', $billIp, 30, 300, 300);
+    if (!$rlBill['allowed']) {
+        http_response_code(429);
+        echo json_encode(['error' => ['code' => 'RATE_LIMITED', 'message' => '少し時間をおいて再度お試しください。']]);
+        exit;
+    }
+    recordRateLimitFailure($pdo, 'table_bill_ip', $billIp, 30, 300, 300);
+
+    if ($storeId !== '' && $tableNum !== '' && $qrToken !== '') {
         try {
             $ts = adarshaGetOrCreateTableSession($pdo, $storeId, $tableNum);
-            $gate = adarshaTableLockGate($ts, $billToken);
+            $gate = adarshaTableLockGate($ts, $qrToken);
             if (empty($gate['locked'])) {
                 $from = (string)($ts['status'] ?? 'AVAILABLE');
                 $pdo->prepare("UPDATE TableSession SET status = 'PAYMENT_PENDING', updatedAt = NOW(3) WHERE id = ?")->execute([$ts['id']]);
@@ -5406,8 +5626,8 @@ if ($method === 'POST' && ($subPath === '/tables/request-bill' || $subPath === '
     $content = "【テーブル {$tableNum} 番席がお会計を希望されています】 支払い方法: " . ($methodType === 'ONLINE' ? 'カード／オンライン決済（席で対応）' : 'レジでお支払い');
 
     try {
-        $stmt = $pdo->prepare("INSERT INTO ContactMessage (id, type, name, email, phone, message, status, createdAt, updatedAt) VALUES (?, 'RESERVATION', ?, 'table@adarsha.internal', '00-0000-0000', ?, 'UNREAD', ?, ?)");
-        $stmt->execute([$msgId, "テーブル {$tableNum} お会計", $content, $now, $now]);
+        $stmt = $pdo->prepare("INSERT INTO ContactMessage (id, type, name, email, phone, message, isRead, createdAt) VALUES (?, 'RESERVATION', ?, 'table@adarsha.internal', '00-0000-0000', ?, 0, ?)");
+        $stmt->execute([$msgId, "テーブル {$tableNum} お会計", $content, $now]);
     } catch (Exception $e) {}
 
     try {
@@ -5439,6 +5659,14 @@ if ($method === 'POST' && ($subPath === '/tables/request-bill' || $subPath === '
 // Endpoint: POST /qr/validate (Validate scanned Table QR code & issue secure QR session)
 // -------------------------------------------------------------
 if ($method === 'POST' && ($subPath === '/qr/validate' || $subPath === '/qr/validate/')) {
+    $qrIp = $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0';
+    $rlQr = checkRateLimit($pdo, 'qr_validate_ip', $qrIp, 60, 300, 300);
+    if (!$rlQr['allowed']) {
+        http_response_code(429);
+        echo json_encode(['valid' => false, 'error' => ['code' => 'RATE_LIMITED', 'message' => 'アクセスが集中しています。少し時間をおいてお試しください。']], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+    recordRateLimitFailure($pdo, 'qr_validate_ip', $qrIp, 60, 300, 300);
     $input = json_decode(file_get_contents('php://input'), true) ?: [];
     $rawCode = trim((string)($input['qrCode'] ?? $input['qr'] ?? $_GET['qr'] ?? ''));
     $storeId = trim((string)($input['storeId'] ?? $input['store'] ?? $_GET['store'] ?? ''));
@@ -5460,7 +5688,7 @@ if ($method === 'POST' && ($subPath === '/qr/validate' || $subPath === '/qr/vali
         $tableNumber = trim(urldecode($tm[1]));
     }
 
-    if ($qrCode === '' && $tableNumber === '') {
+    if ($qrCode === '') {
         http_response_code(400);
         echo json_encode([
             'valid' => false,
@@ -5471,29 +5699,11 @@ if ($method === 'POST' && ($subPath === '/qr/validate' || $subPath === '/qr/vali
         ], JSON_UNESCAPED_UNICODE);
         exit;
     }
-    if ($qrCode === '' && $tableNumber !== '' && $storeId === '') {
-        http_response_code(400);
-        echo json_encode([
-            'valid' => false,
-            'error' => [
-                'code' => 'STORE_REQUIRED',
-                'message' => '店舗情報がないQRです。正しいお席のQRコードをスキャンしてください。'
-            ]
-        ], JSON_UNESCAPED_UNICODE);
-        exit;
-    }
 
     $row = null;
     if ($qrCode !== '') {
         $stmt = $pdo->prepare('SELECT * FROM TableQrCode WHERE qrCode = ? LIMIT 1');
         $stmt->execute([$qrCode]);
-        $row = $stmt->fetch() ?: null;
-    }
-    // Fallback: printed links that only have store + table (or regenerated qr hash mismatch)
-    if (!$row && $storeId !== '' && $tableNumber !== '') {
-        ensureStoreTableQrCodes($pdo, $jwtSecret);
-        $stmt = $pdo->prepare('SELECT * FROM TableQrCode WHERE storeId = ? AND tableNumber = ? LIMIT 1');
-        $stmt->execute([$storeId, $tableNumber]);
         $row = $stmt->fetch() ?: null;
     }
 
@@ -6005,21 +6215,40 @@ if ($method === 'PATCH' && preg_match('#^/orders/([a-zA-Z0-9_-]+)/status/?$#', $
     }
 
     $params[] = $orderId;
-    $pdo->prepare('UPDATE PickupOrder SET ' . implode(', ', $sets) . ' WHERE id = ?')->execute($params);
+    $params[] = $from;
+    $updStmt = $pdo->prepare('UPDATE PickupOrder SET ' . implode(', ', $sets) . ' WHERE id = ? AND status = ?');
+    $updStmt->execute($params);
+    if ($updStmt->rowCount() !== 1) {
+        http_response_code(409);
+        echo json_encode(['error' => ['code' => 'CONFLICT', 'message' => 'Order status was updated concurrently. Please refresh.']]);
+        exit;
+    }
 
     if ($status === 'COMPLETED' && !empty($before['customerId']) && empty($before['stampAwarded'])) {
         settleMemberStampOnOrder($pdo, $before);
     }
 
     if ($status === 'CANCELLED' && !empty($before['customerId']) && (int)$before['pointsUsed'] > 0) {
-        $pdo->prepare('UPDATE Customer SET points = points + ? WHERE id = ?')->execute([(int)$before['pointsUsed'], $before['customerId']]);
-        $ptId = generateUuidV4();
-        $pdo->prepare('INSERT INTO PointTransaction (id, customerId, type, points, balanceAfter, orderId, orderNumber, note, createdAt) VALUES (?, ?, "REFUND", ?, (SELECT points FROM Customer WHERE id = ?), ?, ?, "Order cancelled refund", ?)')
-            ->execute([$ptId, $before['customerId'], (int)$before['pointsUsed'], $before['customerId'], $orderId, $before['number'], $now]);
+        $refChk = $pdo->prepare('SELECT id FROM PointTransaction WHERE orderId = ? AND type = "REFUND" LIMIT 1');
+        $refChk->execute([$orderId]);
+        if (!$refChk->fetch()) {
+            $pdo->prepare('UPDATE Customer SET points = points + ? WHERE id = ?')->execute([(int)$before['pointsUsed'], $before['customerId']]);
+            $ptId = generateUuidV4();
+            $pdo->prepare('INSERT INTO PointTransaction (id, customerId, type, points, balanceAfter, orderId, orderNumber, note, createdAt) VALUES (?, ?, "REFUND", ?, (SELECT points FROM Customer WHERE id = ?), ?, ?, "Order cancelled refund", ?)')
+                ->execute([$ptId, $before['customerId'], (int)$before['pointsUsed'], $before['customerId'], $orderId, $before['number'], $now]);
+        }
     }
 
     if ($status === 'CANCELLED' && !empty($before['customerId'])) {
         releaseStampRewardForOrder($pdo, $orderId);
+    }
+
+    if ($status === 'READY' && $from !== 'COMPLETED') {
+        try {
+            sendOrderReadyNotification($pdo, $before);
+        } catch (Throwable $mailErr) {
+            error_log('Adarsha order ready mail notify failed: ' . $mailErr->getMessage());
+        }
     }
 
     echo json_encode(['success' => true, 'status' => $status]);
@@ -6170,7 +6399,7 @@ if ($method === 'GET' && ($subPath === '/offers/all' || $subPath === '/offers/al
 if ($method === 'GET' && ($subPath === '/offers' || $subPath === '/offers/')) {
     $stmt = $pdo->query('SELECT * FROM Offer WHERE isActive = 1 ORDER BY createdAt DESC');
     $offers = $stmt ? $stmt->fetchAll(PDO::FETCH_ASSOC) : [];
-    if (empty($offers)) {
+    if (empty($offers) && in_array($allowAutoSeed, ['1', 'true', 'yes', 'on'], true)) {
         ensureDefaultDatabaseData($pdo);
         $stmt = $pdo->query('SELECT * FROM Offer WHERE isActive = 1 ORDER BY createdAt DESC');
         $offers = $stmt ? $stmt->fetchAll(PDO::FETCH_ASSOC) : [];
@@ -7230,6 +7459,11 @@ if ($method === 'POST' && ($subPath === '/blogs/admin' || $subPath === '/blog/ad
     $content = trim($input['content'] ?? '');
     $excerpt = !empty($input['excerpt']) ? trim($input['excerpt']) : (mb_substr(strip_tags($content), 0, 160) . '...');
     $coverImage = !empty($input['coverImage']) ? trim($input['coverImage']) : null;
+    if ($coverImage !== null && !isSafePageImage($coverImage)) {
+        http_response_code(400);
+        echo json_encode(['error' => ['code' => 'VALIDATION_ERROR', 'message' => 'Invalid coverImage URL']]);
+        exit;
+    }
     $category = !empty($input['category']) ? trim($input['category']) : 'スパイスのこだわり';
     $rawT = $input['tags'] ?? [];
     if (is_array($rawT)) {
@@ -7287,6 +7521,11 @@ if ($method === 'PUT' && preg_match('#^/blogs?/admin/([a-zA-Z0-9_-]+)/?$#', $sub
     foreach ($allowed as $f) {
         if (array_key_exists($f, $input)) {
             $val = $input[$f];
+            if ($f === 'coverImage' && $val !== null && trim((string)$val) !== '' && !isSafePageImage((string)$val)) {
+                http_response_code(400);
+                echo json_encode(['error' => ['code' => 'VALIDATION_ERROR', 'message' => 'Invalid coverImage URL']]);
+                exit;
+            }
             if ($f === 'isPublished') {
                 $val = $val ? 1 : 0;
             } elseif ($f === 'readTimeMinutes') {
@@ -7491,7 +7730,9 @@ if ($method === 'POST' && ($subPath === '/contact' || $subPath === '/contact/'))
 
     // Duplicate check for newsletter subscriptions:
     // Prevent the same email from being subscribed multiple times and return a clear notification.
+    $ip = $_SERVER['REMOTE_ADDR'] ?? null;
     if ($isNewsletter) {
+        recordRateLimitFailure($pdo, 'contact_ip', $ip ?? '0.0.0.0', 5, 600, 600);
         $checkStmt = $pdo->prepare('
             SELECT id FROM ContactMessage 
             WHERE LOWER(email) = ? 
@@ -7530,14 +7771,64 @@ if ($method === 'POST' && ($subPath === '/contact' || $subPath === '/contact/'))
 
     $id = generateUuidV4();
     $now = date('Y-m-d H:i:s');
-    $ip = $_SERVER['REMOTE_ADDR'] ?? null;
 
     $stmt = $pdo->prepare('INSERT INTO ContactMessage (id, name, email, phone, type, message, date, guests, isRead, ip, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)');
     $stmt->execute([$id, $name, $email, $phone, $type, $message, $date, $guests, $ip, $now]);
-    recordRateLimitFailure($pdo, 'contact_ip', $ip, 5, 600, 600);
+    recordRateLimitFailure($pdo, 'contact_ip', $ip ?? '0.0.0.0', 5, 600, 600);
+
+    try {
+        sendContactNotifications($pdo, [
+            'id' => $id,
+            'name' => $name,
+            'email' => $email,
+            'phone' => $phone,
+            'type' => $type,
+            'message' => $message,
+            'date' => $date,
+            'guests' => $guests,
+        ], $isNewsletter);
+    } catch (Throwable $mailErr) {
+        error_log('Adarsha contact mail notify failed: ' . $mailErr->getMessage());
+    }
 
     http_response_code(201);
     echo json_encode(['success' => true, 'id' => $id]);
+    exit;
+}
+
+// -------------------------------------------------------------
+// Endpoints: GET / PUT /settings/smtp, POST /settings/smtp/test
+// -------------------------------------------------------------
+if ($method === 'GET' && ($subPath === '/settings/smtp' || $subPath === '/settings/smtp/')) {
+    requireAdminUser($jwtSecret, $pdo);
+    header('Cache-Control: no-store');
+    echo json_encode(getPublicSmtpView($pdo), JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
+if ($method === 'PUT' && ($subPath === '/settings/smtp' || $subPath === '/settings/smtp/')) {
+    requireAdminUser($jwtSecret, $pdo);
+    $input = json_decode(file_get_contents('php://input'), true) ?: [];
+    $saved = saveSmtpConfig($pdo, is_array($input) ? $input : []);
+    header('Cache-Control: no-store');
+    echo json_encode($saved, JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
+if ($method === 'POST' && ($subPath === '/settings/smtp/test' || $subPath === '/settings/smtp/test/')) {
+    $adminUser = requireAdminUser($jwtSecret, $pdo);
+    $input = json_decode(file_get_contents('php://input'), true) ?: [];
+    $result = sendSmtpTestEmail($pdo, is_array($input) ? $input : [], (string)($adminUser['email'] ?? ''));
+    header('Cache-Control: no-store');
+    if (empty($result['ok'])) {
+        http_response_code(400);
+        echo json_encode([
+            'ok' => false,
+            'error' => ['code' => 'SMTP_TEST_FAILED', 'message' => (string)($result['message'] ?? 'テストメールの送信に失敗しました。')],
+        ], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+    echo json_encode($result, JSON_UNESCAPED_UNICODE);
     exit;
 }
 
@@ -7806,6 +8097,14 @@ if ($method === 'PUT' && ($subPath === '/line/config' || $subPath === '/line/con
     $input = json_decode(file_get_contents('php://input'), true) ?: [];
     $current = getAppSecretConfig($pdo, 'LINE_BOT_CONFIG', getDefaultLineBotConfig());
     $merged = array_merge($current, is_array($input) ? $input : []);
+    if (!empty($merged['addFriendUrl'])) {
+        $u = trim((string)$merged['addFriendUrl']);
+        if (preg_match('/[\s\'"<>()\\\\]/', $u) || strncmp($u, 'https://', 8) !== 0) {
+            http_response_code(400);
+            echo json_encode(['error' => ['code' => 'VALIDATION_ERROR', 'message' => 'addFriendUrl must be an https URL']]);
+            exit;
+        }
+    }
     $merged['channelSecret'] = lineKeepSecret($input['channelSecret'] ?? null, $current['channelSecret'] ?? '');
     $merged['channelAccessToken'] = lineKeepSecret($input['channelAccessToken'] ?? null, $current['channelAccessToken'] ?? '');
     $merged['enabled'] = !empty($merged['enabled']);
@@ -8947,15 +9246,25 @@ if ($method === 'GET' && ($subPath === '/dashboard/export' || $subPath === '/das
     try { $offers = $pdo->query('SELECT * FROM Offer ORDER BY createdAt DESC')->fetchAll() ?: []; } catch (\Throwable $e) {}
     try { $carousels = $pdo->query('SELECT * FROM CarouselSlide ORDER BY sortOrder ASC')->fetchAll() ?: []; } catch (\Throwable $e) {}
 
+    $stripSecretsRecursive = null;
+    $stripSecretsRecursive = function ($value) use (&$stripSecretsRecursive) {
+        if (!is_array($value)) return $value;
+        $secretKeys = ['channelSecret', 'channelAccessToken', 'accessToken', 'secret', 'privateKey', 'webhookSecret', 'apiKey', 'apiSecret'];
+        $out = [];
+        foreach ($value as $k => $v) {
+            if (is_string($k) && in_array($k, $secretKeys, true)) continue;
+            $out[$k] = $stripSecretsRecursive($v);
+        }
+        return $out;
+    };
+
     $secretIds = ['PAGE_SETTINGS_EXT', 'PAYMENT_RECEIVING_DEVICES', 'PAYMENT_GATEWAYS', 'LINE_BOT_CONFIG', 'MINI_GAME_CONFIG'];
     $secrets = [];
     $pageExt = [];
     foreach ($secretIds as $sid) {
         $cfg = getAppSecretConfig($pdo, $sid, []);
         if (is_array($cfg)) {
-            foreach (['channelSecret', 'channelAccessToken', 'accessToken', 'secret', 'privateKey', 'webhookSecret', 'apiKey'] as $strip) {
-                unset($cfg[$strip]);
-            }
+            $cfg = $stripSecretsRecursive($cfg);
         }
         $secrets[$sid] = $cfg;
         if ($sid === 'PAGE_SETTINGS_EXT' && is_array($cfg)) $pageExt = $cfg;
@@ -9045,13 +9354,28 @@ if ($method === 'POST' && ($subPath === '/dashboard/import' || $subPath === '/da
         $imported['secrets'] = $n;
     }
 
-    $upsertById = function (string $table, array $rows) use ($pdo): int {
+    $allowedTables = ['Category', 'MenuItem', 'Offer', 'CarouselSlide'];
+    $upsertById = function (string $table, array $rows) use ($pdo, $allowedTables): int {
+        if (!in_array($table, $allowedTables, true)) return 0;
+        $validCols = [];
+        try {
+            $colRows = $pdo->query("SHOW COLUMNS FROM `{$table}`")->fetchAll();
+            foreach ($colRows as $cr) {
+                $field = (string)($cr['Field'] ?? '');
+                if ($field !== '' && $field !== 'id' && preg_match('/^[a-zA-Z0-9_]+$/', $field)) {
+                    $validCols[] = $field;
+                }
+            }
+        } catch (\Throwable $e) {
+            return 0;
+        }
+        if (empty($validCols)) return 0;
         $n = 0;
         foreach ($rows as $row) {
-            if (empty($row['id'])) continue;
+            if (!is_array($row) || empty($row['id'])) continue;
             $id = $row['id'];
             unset($row['id'], $row['category'], $row['variants'], $row['optionGroups'], $row['parent'], $row['subCategories'], $row['menus'], $row['items']);
-            $cols = array_keys($row);
+            $cols = array_values(array_filter(array_keys($row), fn($c) => in_array($c, $validCols, true)));
             if (!$cols) continue;
             $placeholders = implode(',', array_fill(0, count($cols), '?'));
             $colSql = '`' . implode('`,`', $cols) . '`';
@@ -9474,6 +9798,14 @@ function requireAdminUser($secret, $pdo) {
     return $user;
 }
 
+function customerSessionEpoch(array $customer): int {
+    $prefs = is_string($customer['preferences'] ?? null)
+        ? json_decode($customer['preferences'], true)
+        : ($customer['preferences'] ?? []);
+    if (!is_array($prefs)) return 0;
+    return isset($prefs['sessionEpoch']) && is_numeric($prefs['sessionEpoch']) ? (int)$prefs['sessionEpoch'] : 0;
+}
+
 function requireCustomerUser($secret, $pdo) {
     $token = getBearerOrCookie('kalpana_customer');
     if (!$token) {
@@ -9490,9 +9822,15 @@ function requireCustomerUser($secret, $pdo) {
     $stmt = $pdo->prepare('SELECT * FROM Customer WHERE id = ? LIMIT 1');
     $stmt->execute([$payload['sub']]);
     $customer = $stmt->fetch();
-    if (!$customer || (isset($customer['isActive']) && !$customer['isActive'])) {
+    if (!$customer || (isset($customer['isActive']) && !$customer['isActive']) || !empty($customer['deletedAt'])) {
         http_response_code(401);
         echo json_encode(['error' => ['code' => 'UNAUTHORIZED', 'message' => 'Customer account is inactive or not found']]);
+        exit;
+    }
+    $epoch = customerSessionEpoch($customer);
+    if ($epoch > 0 && ((int)($payload['sv'] ?? -1)) !== $epoch) {
+        http_response_code(401);
+        echo json_encode(['error' => ['code' => 'UNAUTHORIZED', 'message' => 'Invalid or expired customer session']]);
         exit;
     }
     return $customer;
@@ -9508,7 +9846,11 @@ function getOptionalCustomer($secret, $pdo) {
     $stmt = $pdo->prepare('SELECT * FROM Customer WHERE id = ? LIMIT 1');
     $stmt->execute([$payload['sub']]);
     $customer = $stmt->fetch();
-    if (!$customer || (isset($customer['isActive']) && !$customer['isActive'])) {
+    if (!$customer || (isset($customer['isActive']) && !$customer['isActive']) || !empty($customer['deletedAt'])) {
+        return null;
+    }
+    $epoch = customerSessionEpoch($customer);
+    if ($epoch > 0 && ((int)($payload['sv'] ?? -1)) !== $epoch) {
         return null;
     }
     return $customer;
@@ -9533,34 +9875,33 @@ if ($method === 'POST' && ($subPath === '/auth/login' || $subPath === '/auth/log
     }
 
     $ip = $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0';
-    // Verify credentials before enforcing lockout so a correct password after a reset
-    // is not blocked by earlier failed attempts.
+    $rlIp = checkRateLimit($pdo, 'login_staff_ip', $ip, 30, 900, 300);
+    $rlEmail = checkRateLimit($pdo, 'login_staff_email', $email, 15, 900, 300);
+    if (!$rlIp['allowed'] || !$rlEmail['allowed']) {
+        $retryAfter = max($rlIp['retryAfter'], $rlEmail['retryAfter']);
+        http_response_code(429);
+        echo json_encode([
+            'error' => [
+                'code' => 'TOO_MANY_ATTEMPTS',
+                'message' => 'ログインの試行回数が上限を超過しました。' . max(1, (int)ceil($retryAfter / 60)) . '分後に再度お試しください。'
+            ]
+        ]);
+        exit;
+    }
+
     $stmt = $pdo->prepare('SELECT id, name, email, role, passwordHash, isActive FROM User WHERE LOWER(email) = ? LIMIT 1');
     $stmt->execute([$email]);
     $user = $stmt->fetch();
 
-    $verified = false;
-    if ($user && !empty($user['passwordHash'])) {
-        $verified = password_verify($password, $user['passwordHash']);
-    }
+    // Always run bcrypt to equalize timing for unknown vs existing emails.
+    $dummyHash = '$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi';
+    $hashToCheck = ($user && !empty($user['passwordHash'])) ? $user['passwordHash'] : $dummyHash;
+    $verified = password_verify($password, $hashToCheck);
 
     if ($user && $verified && !empty($user['isActive'])) {
         clearRateLimit($pdo, 'login_staff_email', $email);
         clearRateLimit($pdo, 'login_staff_ip', $ip);
     } else {
-        $rlIp = checkRateLimit($pdo, 'login_staff_ip', $ip, 30, 900, 300);
-        $rlEmail = checkRateLimit($pdo, 'login_staff_email', $email, 15, 900, 300);
-        if (!$rlIp['allowed'] || !$rlEmail['allowed']) {
-            $retryAfter = max($rlIp['retryAfter'], $rlEmail['retryAfter']);
-            http_response_code(429);
-            echo json_encode([
-                'error' => [
-                    'code' => 'TOO_MANY_ATTEMPTS',
-                    'message' => 'ログインの試行回数が上限を超過しました。' . max(1, (int)ceil($retryAfter / 60)) . '分後に再度お試しください。'
-                ]
-            ]);
-            exit;
-        }
         recordRateLimitFailure($pdo, 'login_staff_ip', $ip, 30, 900, 300);
         recordRateLimitFailure($pdo, 'login_staff_email', $email, 15, 900, 300);
         http_response_code(401);
@@ -9593,7 +9934,7 @@ if ($method === 'POST' && ($subPath === '/auth/login' || $subPath === '/auth/log
     setcookie('adarsha_session', $token, $cookieOpts);
     setcookie('kalpana_session', $token, $cookieOpts);
 
-    echo json_encode(['user' => $sessionUser, 'token' => $token, 'rememberMe' => $rememberMe]);
+    echo json_encode(['user' => $sessionUser, 'rememberMe' => $rememberMe]);
     exit;
 }
 
@@ -9652,7 +9993,6 @@ if ($method === 'GET' && ($subPath === '/auth/me' || $subPath === '/auth/me/')) 
             'email' => $user['email'],
             'role' => $user['role'],
         ],
-        'token' => $token,
     ]);
     exit;
 }
@@ -10007,27 +10347,38 @@ function smtpCmd($fp, string $cmd, array $codes, string $label): string {
     return smtpExpect($fp, $codes, $label);
 }
 
-/** Send one HTML message through an authenticated SMTP server (Gmail: smtp.gmail.com:587). */
-function smtpSendMessage(string $host, int $port, string $user, string $pass, string $fromEmail, string $fromName, string $toEmail, string $subject, string $html): void {
-    $remote = ($port === 465 ? 'ssl://' : 'tcp://') . $host . ':' . $port;
+/** Send one HTML message through an authenticated SMTP server (SMTPS 465 / STARTTLS 587 / None). */
+function smtpSendMessage(string $host, int $port, string $user, string $pass, string $fromEmail, string $fromName, string $toEmail, string $subject, string $html, string $encryption = '', string $replyTo = '', int $timeoutSec = 12): void {
+    foreach ([$host, $user, $fromEmail, $toEmail, $replyTo] as $headerCandidate) {
+        if ($headerCandidate !== '' && preg_match('/[\r\n\0]/', $headerCandidate)) {
+            throw new RuntimeException('Invalid SMTP header character');
+        }
+    }
+    $enc = strtolower(trim($encryption));
+    if (!in_array($enc, ['smtps', 'starttls', 'none'], true)) {
+        $enc = $port === 465 ? 'smtps' : ($port === 587 ? 'starttls' : 'smtps');
+    }
+    $scheme = $enc === 'smtps' ? 'ssl://' : 'tcp://';
+    $remote = $scheme . $host . ':' . $port;
     $context = stream_context_create([
         'ssl' => [
             'verify_peer' => true,
             'verify_peer_name' => true,
             'allow_self_signed' => false,
+            'peer_name' => $host,
         ],
     ]);
     $errno = 0;
     $errstr = '';
-    $fp = @stream_socket_client($remote, $errno, $errstr, 20, STREAM_CLIENT_CONNECT, $context);
+    $fp = @stream_socket_client($remote, $errno, $errstr, $timeoutSec, STREAM_CLIENT_CONNECT, $context);
     if (!$fp) {
         throw new RuntimeException('connect failed (' . $errno . ') ' . $errstr);
     }
-    stream_set_timeout($fp, 20);
+    stream_set_timeout($fp, $timeoutSec);
     try {
         smtpExpect($fp, [220], 'greeting');
         smtpCmd($fp, 'EHLO adarsha.jp', [250], 'EHLO');
-        if ($port !== 465) {
+        if ($enc === 'starttls') {
             smtpCmd($fp, 'STARTTLS', [220], 'STARTTLS');
             $crypto = stream_socket_enable_crypto($fp, true, STREAM_CRYPTO_METHOD_TLS_CLIENT);
             if ($crypto !== true) {
@@ -10035,17 +10386,26 @@ function smtpSendMessage(string $host, int $port, string $user, string $pass, st
             }
             smtpCmd($fp, 'EHLO adarsha.jp', [250], 'EHLO');
         }
-        smtpCmd($fp, 'AUTH LOGIN', [334], 'AUTH');
-        smtpCmd($fp, base64_encode($user), [334], 'AUTH');
-        smtpCmd($fp, base64_encode($pass), [235], 'AUTH');
+        if ($user !== '' && $pass !== '') {
+            smtpCmd($fp, 'AUTH LOGIN', [334], 'AUTH');
+            smtpCmd($fp, base64_encode($user), [334], 'AUTH');
+            smtpCmd($fp, base64_encode($pass), [235], 'AUTH');
+        }
         smtpCmd($fp, 'MAIL FROM:<' . $fromEmail . '>', [250], 'MAIL FROM');
         smtpCmd($fp, 'RCPT TO:<' . $toEmail . '>', [250, 251], 'RCPT TO');
         smtpCmd($fp, 'DATA', [354], 'DATA');
         $body = preg_replace("/\r\n|\r|\n/", "\r\n", $html);
         $body = preg_replace('/^\./m', '..', $body);
         $encodedName = '=?UTF-8?B?' . base64_encode($fromName) . '?=';
-        $payload = "From: {$encodedName} <{$fromEmail}>\r\n"
-            . "To: <{$toEmail}>\r\n"
+        $msgId = '<' . bin2hex(random_bytes(12)) . '@adarsha.jp>';
+        $headers = "Date: " . date('r') . "\r\n"
+            . "Message-ID: {$msgId}\r\n"
+            . "From: {$encodedName} <{$fromEmail}>\r\n"
+            . "To: <{$toEmail}>\r\n";
+        if ($replyTo !== '' && filter_var($replyTo, FILTER_VALIDATE_EMAIL)) {
+            $headers .= "Reply-To: <{$replyTo}>\r\n";
+        }
+        $payload = $headers
             . "Subject: {$subject}\r\n"
             . "MIME-Version: 1.0\r\n"
             . "Content-Type: text/html; charset=UTF-8\r\n"
@@ -10055,6 +10415,478 @@ function smtpSendMessage(string $host, int $port, string $user, string $pass, st
         smtpCmd($fp, 'QUIT', [221], 'QUIT');
     } finally {
         fclose($fp);
+    }
+}
+
+function adarshaMailCryptoKey(string $secret): string {
+    return hash('sha256', 'adarsha-smtp:' . $secret, true);
+}
+
+function adarshaEncryptMailSecret(string $plaintext): string {
+    global $jwtSecret;
+    if ($plaintext === '') return '';
+    $key = adarshaMailCryptoKey((string)$jwtSecret);
+    $iv = random_bytes(12);
+    $tag = '';
+    $cipher = openssl_encrypt($plaintext, 'aes-256-gcm', $key, OPENSSL_RAW_DATA, $iv, $tag, '', 16);
+    if ($cipher === false || strlen($tag) !== 16) {
+        throw new RuntimeException('Failed to encrypt SMTP password');
+    }
+    return 'enc:v1:' . bin2hex($iv) . ':' . bin2hex($tag) . ':' . bin2hex($cipher);
+}
+
+function adarshaDecryptMailSecret(string $stored): string {
+    global $jwtSecret;
+    if ($stored === '') return '';
+    if (!str_starts_with($stored, 'enc:v1:')) {
+        return $stored;
+    }
+    $parts = explode(':', $stored);
+    if (count($parts) !== 5) return '';
+    $iv = @hex2bin($parts[2]);
+    $tag = @hex2bin($parts[3]);
+    $cipher = @hex2bin($parts[4]);
+    if ($iv === false || $tag === false || $cipher === false) return '';
+    $key = adarshaMailCryptoKey((string)$jwtSecret);
+    $plain = openssl_decrypt($cipher, 'aes-256-gcm', $key, OPENSSL_RAW_DATA, $iv, $tag);
+    return $plain === false ? '' : $plain;
+}
+
+function defaultSmtpEvents(): array {
+    return [
+        'verification' => true,
+        'newOrderRestaurant' => true,
+        'newOrderCustomer' => true,
+        'orderReadyCustomer' => true,
+        'contactAlert' => true,
+        'contactAutoReply' => true,
+        'newsletterAlert' => true,
+        'newsletterWelcome' => true,
+    ];
+}
+
+function getSmtpConfig(PDO $pdo): array {
+    global $cfg;
+    $row = null;
+    try {
+        $stmt = $pdo->prepare('SELECT publicKey, privateKey FROM AppSecret WHERE id = ? LIMIT 1');
+        $stmt->execute(['SMTP_SETTINGS']);
+        $row = $stmt->fetch();
+    } catch (Throwable $e) {}
+
+    $dbCfg = [];
+    if ($row && !empty($row['publicKey'])) {
+        $decoded = json_decode((string)$row['publicKey'], true);
+        if (is_array($decoded)) $dbCfg = $decoded;
+    }
+    $dbPass = ($row && !empty($row['privateKey'])) ? adarshaDecryptMailSecret((string)$row['privateKey']) : '';
+    $envPass = trim((string)($cfg('smtp_pass', '') ?: $cfg('smtp_password', '') ?: getenv('MAIL_PASSWORD') ?: getenv('SMTP_PASSWORD') ?: getenv('GMAIL_APP_PASSWORD') ?: ''));
+
+    $storeEmail = 'info@adarsha.jp';
+    try {
+        $stEmail = $pdo->query('SELECT email FROM Settings LIMIT 1')->fetchColumn();
+        if (is_string($stEmail) && filter_var(trim($stEmail), FILTER_VALIDATE_EMAIL)) {
+            $storeEmail = trim($stEmail);
+        }
+    } catch (Throwable $e) {}
+
+    $envHost = trim((string)($cfg('smtp_host', '') ?: getenv('MAIL_HOST') ?: getenv('SMTP_HOST') ?: 'smtp.hostinger.com')) ?: 'smtp.hostinger.com';
+    $envPort = (int)($cfg('smtp_port', 0) ?: getenv('MAIL_PORT') ?: getenv('SMTP_PORT') ?: 465) ?: 465;
+    $envEnc = strtolower(trim((string)($cfg('smtp_encryption', '') ?: getenv('MAIL_ENCRYPTION') ?: ($envPort === 587 ? 'starttls' : 'smtps'))));
+    if (!in_array($envEnc, ['smtps', 'starttls', 'none'], true)) $envEnc = 'smtps';
+    $envUser = trim((string)($cfg('smtp_user', '') ?: getenv('MAIL_USERNAME') ?: getenv('SMTP_USERNAME') ?: 'info@adarsha.jp'));
+    $envFrom = trim((string)($cfg('smtp_from', '') ?: getenv('MAIL_FROM_ADDRESS') ?: $envUser ?: 'info@adarsha.jp'));
+    $envFromName = trim((string)($cfg('smtp_from_name', '') ?: getenv('MAIL_FROM_NAME') ?: 'アダルサ (Adarsha)')) ?: 'アダルサ (Adarsha)';
+    $envReplyTo = trim((string)($cfg('smtp_reply_to', '') ?: $envFrom ?: $storeEmail));
+    $envNotify = trim((string)($cfg('mail_notify_to', '') ?: getenv('MAIL_NOTIFY_ADDRESS') ?: $storeEmail));
+
+    $host = trim((string)($dbCfg['host'] ?? '')) ?: $envHost;
+    $port = (int)($dbCfg['port'] ?? 0) ?: $envPort;
+    $enc = strtolower(trim((string)($dbCfg['encryption'] ?? ''))) ?: $envEnc;
+    if (!in_array($enc, ['smtps', 'starttls', 'none'], true)) $enc = $port === 465 ? 'smtps' : 'starttls';
+    $username = trim((string)($dbCfg['username'] ?? '')) ?: $envUser;
+    $fromAddress = trim((string)($dbCfg['fromAddress'] ?? '')) ?: ($username ?: $envFrom);
+    $fromName = trim((string)($dbCfg['fromName'] ?? '')) ?: $envFromName;
+    $replyTo = trim((string)($dbCfg['replyTo'] ?? '')) ?: ($fromAddress ?: $envReplyTo);
+    $notifyEmail = trim((string)($dbCfg['notifyEmail'] ?? '')) ?: $envNotify;
+
+    $password = $dbPass !== '' ? $dbPass : $envPass;
+    $passwordSource = $dbPass !== '' ? 'database' : ($envPass !== '' ? 'env' : 'none');
+
+    $events = defaultSmtpEvents();
+    if (!empty($dbCfg['events']) && is_array($dbCfg['events'])) {
+        foreach ($events as $k => $_defaultVal) {
+            if (array_key_exists($k, $dbCfg['events'])) {
+                $events[$k] = (bool)$dbCfg['events'][$k];
+            }
+        }
+    }
+
+    $enabled = array_key_exists('enabled', $dbCfg) ? (bool)$dbCfg['enabled'] : true;
+
+    return [
+        'enabled' => $enabled,
+        'host' => $host,
+        'port' => $port,
+        'encryption' => $enc,
+        'username' => $username,
+        'password' => $password,
+        'passwordSource' => $passwordSource,
+        'hasPassword' => $password !== '',
+        'fromAddress' => $fromAddress,
+        'fromName' => $fromName,
+        'replyTo' => $replyTo,
+        'notifyEmail' => $notifyEmail,
+        'events' => $events,
+    ];
+}
+
+function getPublicSmtpView(PDO $pdo): array {
+    $cfgData = getSmtpConfig($pdo);
+    unset($cfgData['password']);
+    return $cfgData;
+}
+
+function saveSmtpConfig(PDO $pdo, array $input): array {
+    $current = getSmtpConfig($pdo);
+    $host = trim((string)($input['host'] ?? $current['host']));
+    if ($host === '' || preg_match('/[\r\n\s]/', $host)) {
+        http_response_code(400);
+        echo json_encode(['error' => ['code' => 'VALIDATION_FAILED', 'message' => '有効なSMTPホスト名を入力してください。']]);
+        exit;
+    }
+    $port = (int)($input['port'] ?? $current['port']);
+    if ($port < 1 || $port > 65535) {
+        http_response_code(400);
+        echo json_encode(['error' => ['code' => 'VALIDATION_FAILED', 'message' => 'ポート番号は1〜65535の間で指定してください。']]);
+        exit;
+    }
+    $encryption = strtolower(trim((string)($input['encryption'] ?? $current['encryption'])));
+    if (!in_array($encryption, ['smtps', 'starttls', 'none'], true)) {
+        $encryption = 'smtps';
+    }
+    $username = trim((string)($input['username'] ?? $current['username']));
+    $fromAddress = trim((string)($input['fromAddress'] ?? $current['fromAddress']));
+    $fromName = trim((string)($input['fromName'] ?? $current['fromName'])) ?: 'アダルサ (Adarsha)';
+    $replyTo = trim((string)($input['replyTo'] ?? $current['replyTo']));
+    $notifyEmail = trim((string)($input['notifyEmail'] ?? $current['notifyEmail']));
+
+    foreach (['送信元メールアドレス' => $fromAddress, '返信先メールアドレス' => $replyTo, '通知受信メールアドレス' => $notifyEmail] as $label => $addr) {
+        if ($addr !== '' && !filter_var($addr, FILTER_VALIDATE_EMAIL)) {
+            http_response_code(400);
+            echo json_encode(['error' => ['code' => 'INVALID_EMAIL', 'message' => $label . 'の形式が正しくありません。']], JSON_UNESCAPED_UNICODE);
+            exit;
+        }
+    }
+
+    $events = $current['events'];
+    if (!empty($input['events']) && is_array($input['events'])) {
+        foreach (defaultSmtpEvents() as $k => $_v) {
+            if (array_key_exists($k, $input['events'])) {
+                $events[$k] = (bool)$input['events'][$k];
+            }
+        }
+    }
+
+    $publicCfg = [
+        'enabled' => array_key_exists('enabled', $input) ? (bool)$input['enabled'] : (bool)$current['enabled'],
+        'host' => $host,
+        'port' => $port,
+        'encryption' => $encryption,
+        'username' => $username,
+        'fromAddress' => $fromAddress ?: $username ?: 'info@adarsha.jp',
+        'fromName' => $fromName,
+        'replyTo' => $replyTo ?: $fromAddress ?: $username ?: 'info@adarsha.jp',
+        'notifyEmail' => $notifyEmail ?: $fromAddress ?: 'info@adarsha.jp',
+        'events' => $events,
+    ];
+
+    $existingPriv = '';
+    try {
+        $st = $pdo->prepare('SELECT privateKey FROM AppSecret WHERE id = ? LIMIT 1');
+        $st->execute(['SMTP_SETTINGS']);
+        $existingPriv = (string)($st->fetchColumn() ?: '');
+    } catch (Throwable $e) {}
+
+    $newPriv = $existingPriv;
+    if (!empty($input['clearPassword'])) {
+        $newPriv = '';
+    } elseif (isset($input['password']) && trim((string)$input['password']) !== '') {
+        $newPriv = adarshaEncryptMailSecret(trim((string)$input['password']));
+    }
+
+    $publicJson = json_encode($publicCfg, JSON_UNESCAPED_UNICODE);
+    $upsert = $pdo->prepare('INSERT INTO AppSecret (id, publicKey, privateKey) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE publicKey = VALUES(publicKey), privateKey = VALUES(privateKey)');
+    $upsert->execute(['SMTP_SETTINGS', $publicJson, $newPriv]);
+
+    return getPublicSmtpView($pdo);
+}
+
+function adarshaEmailLayout(string $heading, string $badge, string $bodyHtml, string $senderEmail = 'info@adarsha.jp'): string {
+    $safeHeading = htmlspecialchars($heading, ENT_QUOTES, 'UTF-8');
+    $safeBadge = htmlspecialchars($badge, ENT_QUOTES, 'UTF-8');
+    $safeSender = htmlspecialchars($senderEmail, ENT_QUOTES, 'UTF-8');
+    return <<<HTML
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{$safeHeading}</title>
+<style>
+  body { margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Hiragino Sans", "Noto Sans JP", sans-serif; background-color: #faf7f2; color: #2a2321; line-height: 1.65; }
+  .email-container { max-width: 580px; margin: 28px auto; background: #ffffff; border-radius: 16px; overflow: hidden; box-shadow: 0 8px 28px rgba(43,22,9,0.08); border: 1px solid #eadfce; }
+  .header { background: linear-gradient(135deg, #3c1c0d 0%, #8a3516 100%); padding: 28px 24px; text-align: center; color: #ffffff; }
+  .badge { display: inline-block; padding: 4px 12px; border-radius: 9999px; background: rgba(242,168,59,0.2); border: 1px solid rgba(255,217,191,0.35); color: #ffd9bf; font-size: 11px; font-weight: 700; letter-spacing: 0.1em; margin-bottom: 10px; }
+  .header h1 { margin: 0; font-size: 21px; letter-spacing: 0.04em; font-weight: 800; }
+  .content { padding: 28px 26px; font-size: 15px; }
+  .box { background: #fffaf3; border: 1px solid #f2dfc8; border-radius: 12px; padding: 16px 18px; margin: 18px 0; }
+  .btn { display: inline-block; background: #b5451b; color: #ffffff !important; text-decoration: none; padding: 12px 28px; border-radius: 9999px; font-weight: 700; font-size: 14px; }
+  .meta-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  .meta-table td { padding: 7px 0; border-bottom: 1px solid #f3ece2; vertical-align: top; }
+  .meta-table td:first-child { color: #7a6a5c; width: 34%; font-weight: 600; }
+  .footer { background: #f7f1e7; padding: 18px 24px; text-align: center; font-size: 12px; color: #6e5f52; border-top: 1px solid #eadfce; }
+</style>
+</head>
+<body>
+<div class="email-container">
+  <div class="header">
+    <div class="badge">{$safeBadge}</div>
+    <h1>{$safeHeading}</h1>
+  </div>
+  <div class="content">{$bodyHtml}</div>
+  <div class="footer">
+    <strong>本格インド・ネパール料理 アダルサ (ADARSHA)</strong><br>
+    東京都・千葉県・神奈川県にて展開中 / Contact: {$safeSender}
+  </div>
+</div>
+</body>
+</html>
+HTML;
+}
+
+function adarshaSendEmail(PDO $pdo, string $toEmail, string $subject, string $html, array $opts = []): bool {
+    if (!filter_var($toEmail, FILTER_VALIDATE_EMAIL) || preg_match('/[\r\n\0]/', $toEmail)) {
+        return false;
+    }
+    $smtp = getSmtpConfig($pdo);
+    if (!empty($opts['overrideSmtp']) && is_array($opts['overrideSmtp'])) {
+        $ov = $opts['overrideSmtp'];
+        foreach (['host', 'encryption', 'username', 'fromAddress', 'fromName', 'replyTo'] as $k) {
+            if (isset($ov[$k]) && trim((string)$ov[$k]) !== '') $smtp[$k] = trim((string)$ov[$k]);
+        }
+        if (isset($ov['port']) && (int)$ov['port'] > 0) $smtp['port'] = (int)$ov['port'];
+        if (isset($ov['password']) && trim((string)$ov['password']) !== '') $smtp['password'] = trim((string)$ov['password']);
+        $smtp['enabled'] = true;
+    }
+
+    if (empty($smtp['enabled']) && empty($opts['forceSend'])) {
+        return false;
+    }
+    if ($smtp['host'] === '' || $smtp['fromAddress'] === '' || ($smtp['password'] === '' && $smtp['encryption'] !== 'none')) {
+        if (!empty($opts['throwOnError'])) {
+            throw new RuntimeException('SMTPパスワードまたはホスト設定が未入力です。');
+        }
+        return false;
+    }
+
+    $encodedSubject = '=?UTF-8?B?' . base64_encode($subject) . '?=';
+    $replyTo = trim((string)($opts['replyTo'] ?? $smtp['replyTo'] ?? $smtp['fromAddress']));
+    $timeout = (int)($opts['timeout'] ?? 8);
+    try {
+        smtpSendMessage(
+            (string)$smtp['host'],
+            (int)$smtp['port'],
+            (string)$smtp['username'],
+            (string)$smtp['password'],
+            (string)$smtp['fromAddress'],
+            (string)$smtp['fromName'],
+            $toEmail,
+            $encodedSubject,
+            $html,
+            (string)$smtp['encryption'],
+            $replyTo,
+            $timeout
+        );
+        return true;
+    } catch (Throwable $e) {
+        error_log('Adarsha SMTP send failed (' . $subject . '): ' . $e->getMessage());
+        if (!empty($opts['throwOnError'])) {
+            throw $e;
+        }
+        return false;
+    }
+}
+
+function sendSmtpTestEmail(PDO $pdo, array $input, string $fallbackEmail): array {
+    $smtp = getSmtpConfig($pdo);
+    $to = trim((string)($input['to'] ?? $smtp['notifyEmail'] ?? $fallbackEmail ?? $smtp['fromAddress']));
+    if (!filter_var($to, FILTER_VALIDATE_EMAIL)) {
+        return ['ok' => false, 'message' => '送信先テストメールアドレスの形式が正しくありません。'];
+    }
+    $fromAddr = trim((string)($input['fromAddress'] ?? $smtp['fromAddress'] ?: 'info@adarsha.jp'));
+    $html = adarshaEmailLayout(
+        'SMTP メール通知テスト',
+        'SMTP CONNECTION TEST',
+        '<p>アダルサ管理画面からのSMTPテストメールです。</p>'
+        . '<div class="box"><table class="meta-table">'
+        . '<tr><td>SMTPホスト</td><td>' . htmlspecialchars((string)($input['host'] ?? $smtp['host']), ENT_QUOTES, 'UTF-8') . ':' . (int)($input['port'] ?? $smtp['port']) . '</td></tr>'
+        . '<tr><td>暗号化方式</td><td>' . htmlspecialchars(strtoupper((string)($input['encryption'] ?? $smtp['encryption'])), ENT_QUOTES, 'UTF-8') . '</td></tr>'
+        . '<tr><td>送信元</td><td>' . htmlspecialchars($fromAddr, ENT_QUOTES, 'UTF-8') . '</td></tr>'
+        . '<tr><td>送信日時</td><td>' . date('Y-m-d H:i:s T') . '</td></tr>'
+        . '</table></div>'
+        . '<p>このメールが届いていれば、SMTP設定は正常に動作しています。</p>',
+        $fromAddr
+    );
+    try {
+        adarshaSendEmail($pdo, $to, '【アダルサ】SMTP メール通知テスト', $html, [
+            'overrideSmtp' => $input,
+            'forceSend' => true,
+            'throwOnError' => true,
+            'timeout' => 15,
+        ]);
+        return ['ok' => true, 'to' => $to, 'message' => "{$to} 宛にテストメールを送信しました。"];
+    } catch (Throwable $e) {
+        return ['ok' => false, 'message' => '送信エラー: ' . $e->getMessage()];
+    }
+}
+
+function sendNewOrderNotifications(PDO $pdo, array $order): void {
+    $smtp = getSmtpConfig($pdo);
+    if (empty($smtp['enabled'])) return;
+    $events = $smtp['events'];
+    $num = (int)($order['number'] ?? 0);
+    $numLabel = sprintf('#%03d', $num);
+    $fulfillmentMap = ['PICKUP' => 'テイクアウト', 'DELIVERY' => 'デリバリー', 'DINE_IN' => '店内飲食'];
+    $fulfillJa = $fulfillmentMap[(string)($order['fulfillment'] ?? 'PICKUP')] ?? 'ご注文';
+    $storeName = trim((string)($order['storeName'] ?? '')) ?: 'アダルサ';
+    $tableNumber = trim((string)($order['tableNumber'] ?? ''));
+    $custName = htmlspecialchars((string)($order['customerName'] ?? 'お客様'), ENT_QUOTES, 'UTF-8');
+    $custPhone = htmlspecialchars((string)($order['phone'] ?? ''), ENT_QUOTES, 'UTF-8');
+    $custEmail = trim((string)($order['email'] ?? ''));
+    $grandTotal = number_format((int)($order['grandTotal'] ?? 0));
+    $pickupTime = '';
+    if (!empty($order['pickupAt'])) {
+        try {
+            $dt = new DateTime((string)$order['pickupAt']);
+            $dt->setTimezone(new DateTimeZone('Asia/Tokyo'));
+            $pickupTime = $dt->format('Y/m/d H:i');
+        } catch (Throwable $e) {}
+    }
+
+    $itemsRows = '';
+    foreach (($order['items'] ?? []) as $line) {
+        $itemName = htmlspecialchars((string)($line['nameJa'] ?: $line['nameEn'] ?: '商品'), ENT_QUOTES, 'UTF-8');
+        $qty = (int)($line['quantity'] ?? 1);
+        $lineTotal = number_format((int)($line['lineTotal'] ?? 0));
+        $itemsRows .= "<tr><td>{$itemName} × {$qty}</td><td style=\"text-align:right;font-weight:700;\">¥{$lineTotal}</td></tr>";
+    }
+    $noteSafe = nl2br(htmlspecialchars((string)($order['note'] ?? ''), ENT_QUOTES, 'UTF-8'));
+
+    if (!empty($events['newOrderRestaurant']) && filter_var($smtp['notifyEmail'], FILTER_VALIDATE_EMAIL)) {
+        $adminBody = '<p>新しいオンライン注文が入りました。</p>'
+            . '<div class="box"><table class="meta-table">'
+            . "<tr><td>注文番号</td><td><strong>{$numLabel}</strong></td></tr>"
+            . "<tr><td>種別</td><td>" . htmlspecialchars($fulfillJa . ($tableNumber !== '' ? " (席: {$tableNumber})" : ''), ENT_QUOTES, 'UTF-8') . "</td></tr>"
+            . "<tr><td>店舗</td><td>" . htmlspecialchars($storeName, ENT_QUOTES, 'UTF-8') . "</td></tr>"
+            . "<tr><td>お名前</td><td>{$custName}</td></tr>"
+            . "<tr><td>お電話</td><td>{$custPhone}</td></tr>"
+            . ($pickupTime !== '' ? "<tr><td>希望日時</td><td>{$pickupTime}</td></tr>" : '')
+            . "<tr><td>合計金額</td><td><strong style=\"color:#b5451b;font-size:17px;\">¥{$grandTotal}</strong></td></tr>"
+            . ($noteSafe !== '' ? "<tr><td>備考</td><td>{$noteSafe}</td></tr>" : '')
+            . '</table></div>'
+            . ($itemsRows !== '' ? "<div class=\"box\"><table class=\"meta-table\">{$itemsRows}</table></div>" : '');
+        $adminHtml = adarshaEmailLayout("新規注文受付 {$numLabel}", 'NEW ORDER ALERT', $adminBody, $smtp['fromAddress']);
+        adarshaSendEmail($pdo, $smtp['notifyEmail'], "【新規注文 {$numLabel}】{$fulfillJa} - {$storeName} (¥{$grandTotal})", $adminHtml, [
+            'replyTo' => filter_var($custEmail, FILTER_VALIDATE_EMAIL) ? $custEmail : $smtp['replyTo'],
+        ]);
+    }
+
+    if (!empty($events['newOrderCustomer']) && filter_var($custEmail, FILTER_VALIDATE_EMAIL)) {
+        $trackUrl = 'https://adarsha.jp/order/status/' . rawurlencode((string)($order['token'] ?? ''));
+        $custBody = "<p>{$custName} 様</p>"
+            . '<p>この度はアダルサをご利用いただき誠にありがとうございます。下記内容でご注文を承りました。</p>'
+            . '<div class="box"><table class="meta-table">'
+            . "<tr><td>注文番号</td><td><strong>{$numLabel}</strong></td></tr>"
+            . "<tr><td>受取方法</td><td>" . htmlspecialchars($fulfillJa, ENT_QUOTES, 'UTF-8') . "</td></tr>"
+            . "<tr><td>店舗</td><td>" . htmlspecialchars($storeName, ENT_QUOTES, 'UTF-8') . "</td></tr>"
+            . ($pickupTime !== '' ? "<tr><td>予定日時</td><td>{$pickupTime}</td></tr>" : '')
+            . "<tr><td>お支払い合計</td><td><strong style=\"color:#b5451b;font-size:17px;\">¥{$grandTotal}</strong></td></tr>"
+            . '</table></div>'
+            . ($itemsRows !== '' ? "<div class=\"box\"><table class=\"meta-table\">{$itemsRows}</table></div>" : '')
+            . "<p style=\"text-align:center;margin:24px 0;\"><a class=\"btn\" href=\"{$trackUrl}\" target=\"_blank\">注文状況を確認する</a></p>";
+        $custHtml = adarshaEmailLayout("ご注文ありがとうございます ({$numLabel})", 'ORDER CONFIRMATION', $custBody, $smtp['fromAddress']);
+        adarshaSendEmail($pdo, $custEmail, "【アダルサ】ご注文ありがとうございます ({$numLabel})", $custHtml);
+    }
+}
+
+function sendOrderReadyNotification(PDO $pdo, array $order): void {
+    $smtp = getSmtpConfig($pdo);
+    if (empty($smtp['enabled']) || empty($smtp['events']['orderReadyCustomer'])) return;
+    $custEmail = trim((string)($order['email'] ?? ''));
+    if (!filter_var($custEmail, FILTER_VALIDATE_EMAIL)) return;
+    $numLabel = sprintf('#%03d', (int)($order['number'] ?? 0));
+    $custName = htmlspecialchars((string)($order['customerName'] ?? 'お客様'), ENT_QUOTES, 'UTF-8');
+    $trackUrl = 'https://adarsha.jp/order/status/' . rawurlencode((string)($order['token'] ?? ''));
+    $body = "<p>{$custName} 様</p>"
+        . "<p>お待たせいたしました。ご注文 <strong>{$numLabel}</strong> の準備が整いました。</p>"
+        . "<p style=\"text-align:center;margin:24px 0;\"><a class=\"btn\" href=\"{$trackUrl}\" target=\"_blank\">注文詳細を開く</a></p>";
+    $html = adarshaEmailLayout("お料理の準備が整いました ({$numLabel})", 'ORDER READY', $body, $smtp['fromAddress']);
+    adarshaSendEmail($pdo, $custEmail, "【アダルサ】ご注文 {$numLabel} の準備が整いました", $html);
+}
+
+function sendContactNotifications(PDO $pdo, array $msg, bool $isNewsletter): void {
+    $smtp = getSmtpConfig($pdo);
+    if (empty($smtp['enabled'])) return;
+    $events = $smtp['events'];
+    $senderEmail = trim((string)($msg['email'] ?? ''));
+    $safeName = htmlspecialchars((string)($msg['name'] ?? ''), ENT_QUOTES, 'UTF-8');
+    $safeEmail = htmlspecialchars($senderEmail, ENT_QUOTES, 'UTF-8');
+    $safePhone = htmlspecialchars((string)($msg['phone'] ?? ''), ENT_QUOTES, 'UTF-8');
+    $safeMsg = nl2br(htmlspecialchars((string)($msg['message'] ?? ''), ENT_QUOTES, 'UTF-8'));
+
+    if ($isNewsletter) {
+        if (!empty($events['newsletterWelcome']) && filter_var($senderEmail, FILTER_VALIDATE_EMAIL)) {
+            $body = '<p>アダルサ ニュースレター（SPICE CLUB）へのご登録ありがとうございます。</p>'
+                . '<p>季節限定メニューのご案内や限定特典、お得なイベント情報をメールでお届けいたします。</p>';
+            $html = adarshaEmailLayout('ニュースレターご登録ありがとうございます', 'NEWSLETTER', $body, $smtp['fromAddress']);
+            adarshaSendEmail($pdo, $senderEmail, '【アダルサ】ニュースレターのご登録ありがとうございます', $html);
+        }
+        if (!empty($events['newsletterAlert']) && filter_var($smtp['notifyEmail'], FILTER_VALIDATE_EMAIL)) {
+            $body = '<p>ホームページのニュースレターフォームから新規登録がありました。</p>'
+                . "<div class=\"box\"><table class=\"meta-table\"><tr><td>メールアドレス</td><td>{$safeEmail}</td></tr></table></div>";
+            $html = adarshaEmailLayout('ニュースレター新規購読', 'NEW SUBSCRIBER', $body, $smtp['fromAddress']);
+            adarshaSendEmail($pdo, $smtp['notifyEmail'], "【アダルサ】ニュースレター新規登録: {$senderEmail}", $html);
+        }
+        return;
+    }
+
+    $typeLabels = ['RESERVATION' => 'お席のご予約', 'CATERING' => 'ケータリングのご相談', 'FEEDBACK' => 'ご意見・ご感想', 'GENERAL' => 'お問い合わせ'];
+    $typeJa = $typeLabels[(string)($msg['type'] ?? 'GENERAL')] ?? 'お問い合わせ';
+    if (!empty($events['contactAlert']) && filter_var($smtp['notifyEmail'], FILTER_VALIDATE_EMAIL)) {
+        $dateLine = !empty($msg['date']) ? '<tr><td>希望日時</td><td>' . htmlspecialchars((string)$msg['date'], ENT_QUOTES, 'UTF-8') . '</td></tr>' : '';
+        $guestsLine = !empty($msg['guests']) ? '<tr><td>人数</td><td>' . (int)$msg['guests'] . '名</td></tr>' : '';
+        $body = "<p>{$typeJa}フォームから新しいメッセージが届きました。</p>"
+            . '<div class="box"><table class="meta-table">'
+            . "<tr><td>種別</td><td><strong>{$typeJa}</strong></td></tr>"
+            . "<tr><td>お名前</td><td>{$safeName}</td></tr>"
+            . "<tr><td>メール</td><td>{$safeEmail}</td></tr>"
+            . ($safePhone !== '' ? "<tr><td>お電話</td><td>{$safePhone}</td></tr>" : '')
+            . $dateLine . $guestsLine
+            . "<tr><td>内容</td><td>{$safeMsg}</td></tr>"
+            . '</table></div>';
+        $html = adarshaEmailLayout("新規{$typeJa}", 'CONTACT ALERT', $body, $smtp['fromAddress']);
+        adarshaSendEmail($pdo, $smtp['notifyEmail'], "【アダルサ】新規{$typeJa}（{$msg['name']} 様）", $html, [
+            'replyTo' => filter_var($senderEmail, FILTER_VALIDATE_EMAIL) ? $senderEmail : $smtp['replyTo'],
+        ]);
+    }
+    if (!empty($events['contactAutoReply']) && filter_var($senderEmail, FILTER_VALIDATE_EMAIL)) {
+        $body = "<p>{$safeName} 様</p>"
+            . "<p>この度はアダルサへ「{$typeJa}」をお送りいただき、誠にありがとうございます。</p>"
+            . '<p>内容を確認のうえ、担当者より折り返しご連絡いたします。お急ぎの場合はお電話にてお問い合わせください。</p>'
+            . "<div class=\"box\"><strong>送信内容の控え</strong><br>{$safeMsg}</div>";
+        $html = adarshaEmailLayout("{$typeJa}を受け付けました", 'AUTO REPLY', $body, $smtp['fromAddress']);
+        adarshaSendEmail($pdo, $senderEmail, "【アダルサ】{$typeJa}を受け付けました", $html);
     }
 }
 
@@ -10097,14 +10929,21 @@ function verificationPageUrl(string $token, string $toEmail): string {
 }
 
 function sendAccountVerificationEmail(string $toEmail, string $toName, string $code, string $token): bool {
-    global $cfg;
+    global $cfg, $pdo;
     if (!filter_var($toEmail, FILTER_VALIDATE_EMAIL) || preg_match('/[\r\n]/', $toEmail . $code . $token)) {
         error_log('Adarsha verification mail refused: invalid recipient');
         return false;
     }
 
-    $senderEmail = '4ogcafe@gmail.com';
-    $senderName = 'アダルサ (ADARSHA)';
+    $smtp = getSmtpConfig($pdo);
+    if (empty($smtp['events']['verification'])) {
+        return false;
+    }
+
+    $senderEmail = (string)($smtp['fromAddress'] ?: 'info@adarsha.jp');
+    $senderName = (string)($smtp['fromName'] ?: 'アダルサ (Adarsha)');
+    $replyToEmail = (string)($smtp['replyTo'] ?: $senderEmail);
+    $safeSenderFooter = htmlspecialchars($replyToEmail, ENT_QUOTES, 'UTF-8');
     $subject = '【アダルサ】確認コード ' . $code;
     $verifyUrl = verificationPageUrl($token, $toEmail);
     $safeName = htmlspecialchars($toName ?: 'お客様', ENT_QUOTES, 'UTF-8');
@@ -10119,7 +10958,7 @@ function sendAccountVerificationEmail(string $toEmail, string $toName, string $c
 <style>
   body { margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; background-color: #faf8f5; color: #1f2937; line-height: 1.6; }
   .email-container { max-width: 560px; margin: 30px auto; background: #ffffff; border-radius: 16px; overflow: hidden; box-shadow: 0 4px 20px rgba(0,0,0,0.06); border: 1px solid #fed7aa; }
-  .header { background: linear-gradient(135deg, #b82e1f 0%, #9c2517 100%); padding: 28px 24px; text-align: center; color: #ffffff; }
+  .header { background: linear-gradient(135deg, #3c1c0d 0%, #8a3516 100%); padding: 28px 24px; text-align: center; color: #ffffff; }
   .header h1 { margin: 0; font-size: 1.4rem; letter-spacing: 0.05em; font-weight: 800; }
   .header p { margin: 6px 0 0; font-size: 0.85rem; opacity: 0.9; }
   .content { padding: 32px 28px; }
@@ -10130,7 +10969,7 @@ function sendAccountVerificationEmail(string $toEmail, string $toName, string $c
   .code-number { font-size: 2.2rem; font-weight: 900; letter-spacing: 0.25em; color: #9a3412; font-family: monospace, Courier, monospace; margin: 4px 0; }
   .code-expiry { font-size: 0.8rem; color: #6b7280; margin-top: 8px; }
   .btn-container { text-align: center; margin: 28px 0 16px; }
-  .btn { display: inline-block; background: #b82e1f; color: #ffffff !important; text-decoration: none; padding: 13px 32px; border-radius: 9999px; font-weight: 700; font-size: 0.95rem; box-shadow: 0 4px 12px rgba(184,46,31,0.25); }
+  .btn { display: inline-block; background: #b5451b; color: #ffffff !important; text-decoration: none; padding: 13px 32px; border-radius: 9999px; font-weight: 700; font-size: 0.95rem; box-shadow: 0 4px 12px rgba(181,69,27,0.25); }
   .notice { font-size: 0.78rem; color: #9ca3af; margin-top: 28px; line-height: 1.5; border-top: 1px solid #f3f4f6; padding-top: 16px; }
   .footer { background: #fdfaf6; padding: 20px 24px; text-align: center; font-size: 0.78rem; color: #6b7280; border-top: 1px solid #fee2e2; }
 </style>
@@ -10160,14 +10999,13 @@ function sendAccountVerificationEmail(string $toEmail, string $toName, string $c
 
     <div class="notice">
       ※画面に上記6桁の確認コードを直接ご入力いただくか、上記ボタンをクリックして認証を完了してください。<br>
-      URL: <a href="{$verifyUrl}" style="color: #b82e1f; word-break: break-all;">{$verifyUrl}</a><br><br>
+      URL: <a href="{$verifyUrl}" style="color: #b5451b; word-break: break-all;">{$verifyUrl}</a><br><br>
       ※本メールにお心当たりがない場合は、恐れ入りますが本メールを破棄してください。
     </div>
   </div>
   <div class="footer">
     <strong>インド料理レストラン アダルサ (ADARSHA)</strong><br>
-    武蔵境店: 東京都武蔵野市境2-14-10 クレール武蔵野1F (TEL: 0422-52-1661)<br>
-    送信元・お問い合わせ: 4ogcafe@gmail.com
+    送信元・お問い合わせ: {$safeSenderFooter}
   </div>
 </div>
 </body>
@@ -10175,32 +11013,38 @@ function sendAccountVerificationEmail(string $toEmail, string $toName, string $c
 HTML;
 
     $encodedSubject = '=?UTF-8?B?' . base64_encode($subject) . '?=';
-    $smtpUser = trim((string)($cfg('smtp_user', '') ?: getenv('MAIL_USERNAME') ?: getenv('SMTP_USERNAME') ?: $senderEmail));
-    $smtpPass = trim((string)($cfg('smtp_pass', '') ?: $cfg('smtp_password', '') ?: getenv('MAIL_PASSWORD') ?: getenv('SMTP_PASSWORD') ?: getenv('GMAIL_APP_PASSWORD') ?: ''));
-    $smtpHost = trim((string)($cfg('smtp_host', '') ?: getenv('MAIL_HOST') ?: getenv('SMTP_HOST') ?: 'smtp.gmail.com')) ?: 'smtp.gmail.com';
-    $smtpPort = (int)($cfg('smtp_port', 0) ?: getenv('MAIL_PORT') ?: getenv('SMTP_PORT') ?: 465) ?: 465;
-    $fromEmail = trim((string)($cfg('smtp_from', '') ?: getenv('MAIL_FROM_ADDRESS') ?: $smtpUser ?: $senderEmail));
-    $fromName = trim((string)($cfg('smtp_from_name', '') ?: getenv('MAIL_FROM_NAME') ?: $senderName)) ?: $senderName;
-
-    if ($smtpPass !== '' && $smtpUser !== '' && $fromEmail !== '') {
+    if (!empty($smtp['enabled']) && $smtp['host'] !== '' && $senderEmail !== '' && ($smtp['password'] !== '' || $smtp['encryption'] === 'none')) {
         try {
-            smtpSendMessage($smtpHost, $smtpPort, $smtpUser, $smtpPass, $fromEmail, $fromName, $toEmail, $encodedSubject, $htmlBody);
+            smtpSendMessage(
+                (string)$smtp['host'],
+                (int)$smtp['port'],
+                (string)$smtp['username'],
+                (string)$smtp['password'],
+                $senderEmail,
+                $senderName,
+                $toEmail,
+                $encodedSubject,
+                $htmlBody,
+                (string)$smtp['encryption'],
+                $replyToEmail,
+                10
+            );
             return true;
         } catch (Throwable $e) {
             error_log('Adarsha verification SMTP failed: ' . $e->getMessage());
         }
     } else {
-        error_log('Adarsha verification SMTP is not configured (set smtp_pass to a Gmail app password)');
+        error_log('Adarsha verification SMTP is not configured yet (set password in Admin Restaurant Settings or config)');
     }
 
-    // PHP mail() cannot authenticate as Gmail. Use an address on this site's domain so the host accepts it.
-    $fallbackFrom = trim((string)$cfg('mail_from', 'noreply@adarsha.jp'));
-    if (!filter_var($fallbackFrom, FILTER_VALIDATE_EMAIL)) $fallbackFrom = 'noreply@adarsha.jp';
+    // PHP mail() fallback when SMTP credentials are not yet configured.
+    $fallbackFrom = trim((string)$cfg('mail_from', 'info@adarsha.jp'));
+    if (!filter_var($fallbackFrom, FILTER_VALIDATE_EMAIL)) $fallbackFrom = 'info@adarsha.jp';
     $headers = [
         'MIME-Version: 1.0',
         'Content-Type: text/html; charset=UTF-8',
         'From: =?UTF-8?B?' . base64_encode($senderName) . '?= <' . $fallbackFrom . '>',
-        'Reply-To: ' . $senderEmail,
+        'Reply-To: ' . $replyToEmail,
     ];
     $mailSuccess = @mail($toEmail, $encodedSubject, $htmlBody, implode("\r\n", $headers), '-f ' . $fallbackFrom);
     if (!$mailSuccess) {
@@ -10300,13 +11144,10 @@ if ($method === 'POST' && ($subPath === '/customers/register' || $subPath === '/
 
     $bonusPoints = 0;
     try {
-        $st = $pdo->query('SELECT value FROM Settings WHERE `key` = "loyalty" LIMIT 1');
+        $st = $pdo->query('SELECT pointsEnabled, signupBonusPoints FROM Settings LIMIT 1');
         $lRow = $st ? $st->fetch() : null;
-        if ($lRow && !empty($lRow['value'])) {
-            $lData = json_decode($lRow['value'], true);
-            if (!empty($lData['enabled']) && !empty($lData['signupBonusPoints'])) {
-                $bonusPoints = (int)$lData['signupBonusPoints'];
-            }
+        if ($lRow && ($lRow['pointsEnabled'] === null || !empty($lRow['pointsEnabled'])) && !empty($lRow['signupBonusPoints'])) {
+            $bonusPoints = max(0, (int)$lRow['signupBonusPoints']);
         }
     } catch (Throwable $e) {}
 
@@ -10350,35 +11191,30 @@ if ($method === 'POST' && ($subPath === '/customers/verify-code' || $subPath ===
         exit;
     }
 
+    $verifyIp = $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0';
+    $rlVer = checkRateLimit($pdo, 'cust_verify_ip', $verifyIp, 20, 900, 900);
+    if (!$rlVer['allowed']) {
+        http_response_code(429);
+        echo json_encode(['error' => ['code' => 'TOO_MANY_ATTEMPTS', 'message' => '試行回数が上限を超えました。時間をおいて再度お試しください。']]);
+        exit;
+    }
+    recordRateLimitFailure($pdo, 'cust_verify_ip', $verifyIp, 20, 900, 900);
+
     $stmt = $pdo->prepare('SELECT * FROM Customer WHERE LOWER(email) = ? LIMIT 1');
     $stmt->execute([$email]);
     $customer = $stmt->fetch();
 
-    if (!$customer) {
-        http_response_code(404);
-        echo json_encode(['error' => ['code' => 'CUSTOMER_NOT_FOUND', 'message' => 'アカウントが見つかりません。新規登録をお願いします。']]);
+    if (!$customer || (isset($customer['isActive']) && !$customer['isActive']) || !empty($customer['deletedAt'])) {
+        http_response_code(400);
+        echo json_encode(['error' => ['code' => 'INVALID_CODE', 'message' => '確認コードが正しくないか、有効期限が切れています。']]);
         exit;
     }
 
     if (!empty($customer['isEmailVerified'])) {
-        $rememberMe = !empty($input['rememberMe']);
-        $ttl = $rememberMe ? (30 * 86400) : 86400;
-        $token = createJwt(['sub' => $customer['id'], 'aud' => 'customer'], $jwtSecret, $ttl);
-        $cookieExpires = $rememberMe ? (time() + $ttl) : 0;
-        setcookie('kalpana_customer', $token, [
-            'expires' => $cookieExpires,
-            'path' => '/',
-            'domain' => '',
-            'secure' => true,
-            'httponly' => true,
-            'samesite' => 'Lax',
-        ]);
+        // Never issue a session without password/verification proof!
+        http_response_code(409);
         echo json_encode([
-            'success' => true,
-            'customer' => formatCustomerProfile($customer),
-            'token' => $token,
-            'rememberMe' => $rememberMe,
-            'message' => 'すでに認証済みです。',
+            'error' => ['code' => 'ALREADY_VERIFIED', 'message' => 'このメールアドレスはすでに認証済みです。パスワードでログインしてください。'],
         ]);
         exit;
     }
@@ -10432,26 +11268,23 @@ if ($method === 'POST' && ($subPath === '/customers/verify-code' || $subPath ===
 
     // Award signup bonus points if not yet awarded
     try {
-        $st = $pdo->query('SELECT value FROM Settings WHERE `key` = "loyalty" LIMIT 1');
+        $st = $pdo->query('SELECT pointsEnabled, signupBonusPoints FROM Settings LIMIT 1');
         $lRow = $st ? $st->fetch() : null;
-        if ($lRow && !empty($lRow['value'])) {
-            $lData = json_decode($lRow['value'], true);
-            if (!empty($lData['enabled']) && !empty($lData['signupBonusPoints'])) {
-                $bonusPoints = (int)$lData['signupBonusPoints'];
-                if ($bonusPoints > 0 && (int)($customer['points'] ?? 0) === 0) {
-                    $ptId = 'pt_' . bin2hex(random_bytes(8));
-                    $ptIns = $pdo->prepare('INSERT INTO PointTransaction (id, customerId, type, points, balanceAfter, note, createdAt) VALUES (?, ?, "BONUS", ?, ?, "新規会員登録ボーナス", ?)');
-                    $ptIns->execute([$ptId, $customer['id'], $bonusPoints, $bonusPoints, $now]);
-                    $pdo->prepare('UPDATE Customer SET points = points + ? WHERE id = ?')->execute([$bonusPoints, $customer['id']]);
-                    $customer['points'] = $bonusPoints;
-                }
+        if ($lRow && ($lRow['pointsEnabled'] === null || !empty($lRow['pointsEnabled'])) && !empty($lRow['signupBonusPoints'])) {
+            $bonusPoints = max(0, (int)$lRow['signupBonusPoints']);
+            if ($bonusPoints > 0 && (int)($customer['points'] ?? 0) === 0) {
+                $ptId = 'pt_' . bin2hex(random_bytes(8));
+                $ptIns = $pdo->prepare('INSERT INTO PointTransaction (id, customerId, type, points, balanceAfter, note, createdAt) VALUES (?, ?, "BONUS", ?, ?, "新規会員登録ボーナス", ?)');
+                $ptIns->execute([$ptId, $customer['id'], $bonusPoints, $bonusPoints, $now]);
+                $pdo->prepare('UPDATE Customer SET points = points + ? WHERE id = ?')->execute([$bonusPoints, $customer['id']]);
+                $customer['points'] = $bonusPoints;
             }
         }
     } catch (Throwable $e) {}
 
     $rememberMe = !empty($input['rememberMe']);
     $ttl = $rememberMe ? (30 * 86400) : 86400;
-    $token = createJwt(['sub' => $customer['id'], 'aud' => 'customer'], $jwtSecret, $ttl);
+    $token = createJwt(['sub' => $customer['id'], 'aud' => 'customer', 'sv' => customerSessionEpoch($customer)], $jwtSecret, $ttl);
     $cookieExpires = $rememberMe ? (time() + $ttl) : 0;
     setcookie('kalpana_customer', $token, [
         'expires' => $cookieExpires,
@@ -10610,7 +11443,9 @@ if ($method === 'POST' && ($subPath === '/customers/login' || $subPath === '/cus
     $stmt->execute([$email]);
     $customer = $stmt->fetch();
 
-    $verified = $customer && !empty($customer['passwordHash']) && password_verify($password, $customer['passwordHash']);
+    $dummyHash = '$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi';
+    $hashToCheck = ($customer && !empty($customer['passwordHash'])) ? $customer['passwordHash'] : $dummyHash;
+    $verified = password_verify($password, $hashToCheck);
 
     if (!$customer || !$verified || (isset($customer['isActive']) && !$customer['isActive']) || !empty($customer['deletedAt'])) {
         recordRateLimitFailure($pdo, 'login_cust_ip', $ip, 20, 900, 900);
@@ -10654,7 +11489,7 @@ if ($method === 'POST' && ($subPath === '/customers/login' || $subPath === '/cus
 
     $rememberMe = !empty($input['rememberMe']);
     $ttl = $rememberMe ? (30 * 86400) : 86400; // 30 days if remembered, else 24h token
-    $token = createJwt(['sub' => $customer['id'], 'aud' => 'customer'], $jwtSecret, $ttl);
+    $token = createJwt(['sub' => $customer['id'], 'aud' => 'customer', 'sv' => customerSessionEpoch($customer)], $jwtSecret, $ttl);
     $cookieExpires = $rememberMe ? (time() + $ttl) : 0; // 0 = session cookie (expires on browser close or reset)
 
     setcookie('kalpana_customer', $token, [
@@ -10690,7 +11525,12 @@ if ($method === 'GET' && ($subPath === '/customers/me' || $subPath === '/custome
     $stmt->execute([$payload['sub']]);
     $customer = $stmt->fetch();
 
-    if (!$customer || (isset($customer['isActive']) && !$customer['isActive'])) {
+    if (!$customer || (isset($customer['isActive']) && !$customer['isActive']) || !empty($customer['deletedAt'])) {
+        echo json_encode(['customer' => null, 'loyalty' => null]);
+        exit;
+    }
+    $epoch = customerSessionEpoch($customer);
+    if ($epoch > 0 && ((int)($payload['sv'] ?? -1)) !== $epoch) {
         echo json_encode(['customer' => null, 'loyalty' => null]);
         exit;
     }
@@ -10728,6 +11568,8 @@ if ($method === 'PUT' && ($subPath === '/customers/me' || $subPath === '/custome
         unset(
             $allowedPrefs['gamePlaysUsed'],
             $allowedPrefs['lastGamePlayAt'],
+            $allowedPrefs['lastGamePrize'],
+            $allowedPrefs['sessionEpoch'],
             $allowedPrefs['totalPlays'],
             $allowedPrefs['points'],
             $allowedPrefs['stampCount']
@@ -10770,11 +11612,19 @@ if ($method === 'PUT' && ($subPath === '/customers/me/email' || $subPath === '/c
         exit;
     }
 
+    $rlPw = checkRateLimit($pdo, 'cust_pw_verify', (string)$customer['id'], 10, 900, 900);
+    if (!$rlPw['allowed']) {
+        http_response_code(429);
+        echo json_encode(['error' => ['code' => 'TOO_MANY_ATTEMPTS', 'message' => '試行回数が上限を超えました。時間をおいて再度お試しください。']]);
+        exit;
+    }
     if (!password_verify($currentPassword, $customer['passwordHash'])) {
+        recordRateLimitFailure($pdo, 'cust_pw_verify', (string)$customer['id'], 10, 900, 900);
         http_response_code(400);
         echo json_encode(['error' => ['code' => 'WRONG_PASSWORD', 'message' => '現在のパスワードが正しくありません。']]);
         exit;
     }
+    clearRateLimit($pdo, 'cust_pw_verify', (string)$customer['id']);
 
     $chk = $pdo->prepare('SELECT id FROM Customer WHERE LOWER(email) = ? AND id != ? LIMIT 1');
     $chk->execute([$newEmail, $customer['id']]);
@@ -10801,21 +11651,42 @@ if ($method === 'PUT' && ($subPath === '/customers/me/password' || $subPath === 
     $currentPassword = (string)($input['currentPassword'] ?? '');
     $newPassword = (string)($input['newPassword'] ?? '');
 
-    if (strlen($newPassword) < 6) {
+    if (strlen($newPassword) < 8) {
         http_response_code(400);
-        echo json_encode(['error' => ['code' => 'VALIDATION_FAILED', 'message' => '新しいパスワードは6文字以上で入力してください。']]);
+        echo json_encode(['error' => ['code' => 'VALIDATION_FAILED', 'message' => '新しいパスワードは8文字以上で入力してください。']]);
         exit;
     }
 
+    $rlPw = checkRateLimit($pdo, 'cust_pw_verify', (string)$customer['id'], 10, 900, 900);
+    if (!$rlPw['allowed']) {
+        http_response_code(429);
+        echo json_encode(['error' => ['code' => 'TOO_MANY_ATTEMPTS', 'message' => '試行回数が上限を超えました。時間をおいて再度お試しください。']]);
+        exit;
+    }
     if (!password_verify($currentPassword, $customer['passwordHash'])) {
+        recordRateLimitFailure($pdo, 'cust_pw_verify', (string)$customer['id'], 10, 900, 900);
         http_response_code(400);
         echo json_encode(['error' => ['code' => 'WRONG_PASSWORD', 'message' => '現在のパスワードが正しくありません。']]);
         exit;
     }
+    clearRateLimit($pdo, 'cust_pw_verify', (string)$customer['id']);
 
+    $prefs = is_string($customer['preferences'] ?? null) ? (json_decode($customer['preferences'], true) ?: []) : (is_array($customer['preferences'] ?? null) ? $customer['preferences'] : []);
+    $nextEpoch = customerSessionEpoch($customer) + 1;
+    $prefs['sessionEpoch'] = $nextEpoch;
     $newHash = password_hash($newPassword, PASSWORD_BCRYPT);
-    $upd = $pdo->prepare('UPDATE Customer SET passwordHash = ?, updatedAt = NOW() WHERE id = ?');
-    $upd->execute([$newHash, $customer['id']]);
+    $upd = $pdo->prepare('UPDATE Customer SET passwordHash = ?, preferences = ?, updatedAt = NOW() WHERE id = ?');
+    $upd->execute([$newHash, json_encode($prefs, JSON_UNESCAPED_UNICODE), $customer['id']]);
+
+    $freshToken = createJwt(['sub' => $customer['id'], 'aud' => 'customer', 'sv' => $nextEpoch], $jwtSecret, 86400);
+    setcookie('kalpana_customer', $freshToken, [
+        'expires' => 0,
+        'path' => '/',
+        'domain' => '',
+        'secure' => true,
+        'httponly' => true,
+        'samesite' => 'Lax',
+    ]);
 
     echo json_encode(['success' => true]);
     exit;
@@ -10829,11 +11700,19 @@ if ($method === 'DELETE' && ($subPath === '/customers/me' || $subPath === '/cust
     $input = json_decode(file_get_contents('php://input'), true) ?: [];
     $currentPassword = (string)($input['currentPassword'] ?? '');
 
+    $rlPw = checkRateLimit($pdo, 'cust_pw_verify', (string)$customer['id'], 10, 900, 900);
+    if (!$rlPw['allowed']) {
+        http_response_code(429);
+        echo json_encode(['error' => ['code' => 'TOO_MANY_ATTEMPTS', 'message' => '試行回数が上限を超えました。時間をおいて再度お試しください。']]);
+        exit;
+    }
     if (!password_verify($currentPassword, $customer['passwordHash'])) {
+        recordRateLimitFailure($pdo, 'cust_pw_verify', (string)$customer['id'], 10, 900, 900);
         http_response_code(400);
         echo json_encode(['error' => ['code' => 'WRONG_PASSWORD', 'message' => '現在のパスワードが正しくありません。']]);
         exit;
     }
+    clearRateLimit($pdo, 'cust_pw_verify', (string)$customer['id']);
 
     $upd = $pdo->prepare('UPDATE Customer SET isActive = 0, deletedAt = NOW(), name = "退会済み会員", email = CONCAT("deleted-", id, "@deleted.invalid"), points = 0 WHERE id = ?');
     $upd->execute([$customer['id']]);
@@ -11175,23 +12054,33 @@ if ($method === 'POST' && preg_match('#^/customers?/([a-zA-Z0-9_-]+)/points/?$#'
         exit;
     }
 
-    $stmt = $pdo->prepare('SELECT id, points FROM Customer WHERE id = ? LIMIT 1');
-    $stmt->execute([$cId]);
-    $c = $stmt->fetch();
-    if (!$c) {
-        http_response_code(404);
-        echo json_encode(['error' => ['code' => 'NOT_FOUND', 'message' => 'Customer not found']]);
+    $pdo->beginTransaction();
+    try {
+        $stmt = $pdo->prepare('SELECT id, points FROM Customer WHERE id = ? LIMIT 1 FOR UPDATE');
+        $stmt->execute([$cId]);
+        $c = $stmt->fetch();
+        if (!$c) {
+            $pdo->rollBack();
+            http_response_code(404);
+            echo json_encode(['error' => ['code' => 'NOT_FOUND', 'message' => 'Customer not found']]);
+            exit;
+        }
+
+        $newBalance = max(0, (int)$c['points'] + $points);
+        $upd = $pdo->prepare('UPDATE Customer SET points = ?, updatedAt = NOW() WHERE id = ?');
+        $upd->execute([$newBalance, $cId]);
+
+        $ptId = 'pt_' . bin2hex(random_bytes(8));
+        $now = date('Y-m-d H:i:s');
+        $ptIns = $pdo->prepare('INSERT INTO PointTransaction (id, customerId, type, points, balanceAfter, note, createdAt) VALUES (?, ?, "ADJUST", ?, ?, ?, ?)');
+        $ptIns->execute([$ptId, $cId, $points, $newBalance, $note, $now]);
+        $pdo->commit();
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        http_response_code(500);
+        echo json_encode(['error' => ['code' => 'POINTS_UPDATE_FAILED', 'message' => 'ポイントの更新に失敗しました。']]);
         exit;
     }
-
-    $newBalance = max(0, (int)$c['points'] + $points);
-    $upd = $pdo->prepare('UPDATE Customer SET points = ?, updatedAt = NOW() WHERE id = ?');
-    $upd->execute([$newBalance, $cId]);
-
-    $ptId = 'pt_' . bin2hex(random_bytes(8));
-    $now = date('Y-m-d H:i:s');
-    $ptIns = $pdo->prepare('INSERT INTO PointTransaction (id, customerId, type, points, balanceAfter, note, createdAt) VALUES (?, ?, "STAFF", ?, ?, ?, ?)');
-    $ptIns->execute([$ptId, $cId, $points, $newBalance, $note, $now]);
 
     echo json_encode(['success' => true, 'points' => $newBalance]);
     exit;
@@ -11212,17 +12101,20 @@ if ($method === 'POST' && preg_match('#^/customers?/([a-zA-Z0-9_-]+)/password/?$
         exit;
     }
 
-    $stmt = $pdo->prepare('SELECT id FROM Customer WHERE id = ? LIMIT 1');
+    $stmt = $pdo->prepare('SELECT id, preferences FROM Customer WHERE id = ? LIMIT 1');
     $stmt->execute([$cId]);
-    if (!$stmt->fetch()) {
+    $custRow = $stmt->fetch();
+    if (!$custRow) {
         http_response_code(404);
         echo json_encode(['error' => ['code' => 'NOT_FOUND', 'message' => 'Customer not found']]);
         exit;
     }
 
+    $prefs = is_string($custRow['preferences'] ?? null) ? (json_decode($custRow['preferences'], true) ?: []) : (is_array($custRow['preferences'] ?? null) ? $custRow['preferences'] : []);
+    $prefs['sessionEpoch'] = customerSessionEpoch($custRow) + 1;
     $newHash = password_hash($password, PASSWORD_BCRYPT);
-    $upd = $pdo->prepare('UPDATE Customer SET passwordHash = ?, updatedAt = NOW() WHERE id = ?');
-    $upd->execute([$newHash, $cId]);
+    $upd = $pdo->prepare('UPDATE Customer SET passwordHash = ?, preferences = ?, updatedAt = NOW() WHERE id = ?');
+    $upd->execute([$newHash, json_encode($prefs, JSON_UNESCAPED_UNICODE), $cId]);
 
     echo json_encode(['success' => true]);
     exit;
@@ -11338,6 +12230,11 @@ if ($method === 'PUT' && preg_match('#^/users/([a-zA-Z0-9_-]+)/?$#', $subPath, $
     }
 
     $newRole = isset($input['role']) ? strtoupper(trim($input['role'])) : $user['role'];
+    if (!in_array($newRole, ['ADMIN', 'STAFF', 'KITCHEN'], true)) {
+        http_response_code(400);
+        echo json_encode(['error' => ['code' => 'VALIDATION_FAILED', 'message' => 'Invalid role']]);
+        exit;
+    }
     $newActive = isset($input['isActive']) ? (bool)$input['isActive'] : (bool)$user['isActive'];
 
     // Prevent self-lockout
@@ -11512,7 +12409,7 @@ function saveCashRegisterMultiHelper($pdo, array $multi) {
         $byStore[$id] = [
             'currentShift' => $branch['currentShift'] ?? null,
             'movements' => array_slice(isset($branch['movements']) && is_array($branch['movements']) ? $branch['movements'] : [], -100),
-            'transactions' => array_slice(isset($branch['transactions']) && is_array($branch['transactions']) ? $branch['transactions'] : [], -300),
+            'transactions' => array_slice(isset($branch['transactions']) && is_array($branch['transactions']) ? $branch['transactions'] : [], -1000),
             'closedShifts' => array_slice(isset($branch['closedShifts']) && is_array($branch['closedShifts']) ? $branch['closedShifts'] : [], -50),
         ];
     }
@@ -11520,6 +12417,47 @@ function saveCashRegisterMultiHelper($pdo, array $multi) {
     $json = json_encode($payload, JSON_UNESCAPED_UNICODE);
     $upsert = $pdo->prepare("INSERT INTO AppSecret (id, publicKey, privateKey) VALUES ('CASH_REGISTER_STATE', ?, '') ON DUPLICATE KEY UPDATE publicKey = ?");
     $upsert->execute([$json, $json]);
+}
+
+function cashRegisterWithLock(PDO $pdo, callable $fn) {
+    $ownsTx = !$pdo->inTransaction();
+    if ($ownsTx) $pdo->beginTransaction();
+    try {
+        $pdo->prepare("INSERT INTO AppSecret (id, publicKey, privateKey) VALUES ('CASH_REGISTER_STATE', ?, '') ON DUPLICATE KEY UPDATE id = id")
+            ->execute([json_encode(['version' => 2, 'byStore' => ['musashisakai' => cashRegisterEmptyBranch()]])]);
+        $sel = $pdo->prepare("SELECT publicKey FROM AppSecret WHERE id = 'CASH_REGISTER_STATE' LIMIT 1 FOR UPDATE");
+        $sel->execute();
+        $raw = $sel->fetchColumn();
+        $parsed = $raw ? json_decode($raw, true) : null;
+        if (!is_array($parsed)) {
+            $multi = ['version' => 2, 'byStore' => ['musashisakai' => cashRegisterEmptyBranch()]];
+        } elseif (($parsed['version'] ?? null) === 2 && isset($parsed['byStore']) && is_array($parsed['byStore'])) {
+            $byStore = [];
+            foreach ($parsed['byStore'] as $id => $branch) {
+                $byStore[$id] = [
+                    'currentShift' => $branch['currentShift'] ?? null,
+                    'movements' => isset($branch['movements']) && is_array($branch['movements']) ? $branch['movements'] : [],
+                    'transactions' => isset($branch['transactions']) && is_array($branch['transactions']) ? $branch['transactions'] : [],
+                    'closedShifts' => isset($branch['closedShifts']) && is_array($branch['closedShifts']) ? $branch['closedShifts'] : [],
+                ];
+            }
+            if (empty($byStore)) $byStore['musashisakai'] = cashRegisterEmptyBranch();
+            $multi = ['version' => 2, 'byStore' => $byStore];
+        } else {
+            $multi = cashRegisterMigrateFlatToMulti($parsed);
+        }
+        $result = $fn($multi);
+        if (is_array($result) && !empty($result['_error'])) {
+            if ($ownsTx && $pdo->inTransaction()) $pdo->rollBack();
+            return $result;
+        }
+        saveCashRegisterMultiHelper($pdo, $multi);
+        if ($ownsTx && $pdo->inTransaction()) $pdo->commit();
+        return $result;
+    } catch (Throwable $e) {
+        if ($ownsTx && $pdo->inTransaction()) $pdo->rollBack();
+        throw $e;
+    }
 }
 
 /** @deprecated Prefer saveCashRegisterMultiHelper — kept for any legacy callers. */
@@ -11599,7 +12537,7 @@ function cashRegisterBranchPayload($storeId, array $branch) {
 
 // GET /cash-register?storeId=
 if ($method === 'GET' && ($subPath === '/cash-register' || $subPath === '/cash-register/')) {
-    $user = requireKitchenUser($jwtSecret, $pdo);
+    $user = requireStaffUser($jwtSecret, $pdo);
     $multi = loadCashRegisterMultiHelper($pdo);
     $storeId = cashRegisterNormalizeStoreId($_GET['storeId'] ?? null);
 
@@ -11675,7 +12613,7 @@ if ($method === 'GET' && ($subPath === '/cash-register' || $subPath === '/cash-r
 
 // POST /cash-register/shift/open
 if ($method === 'POST' && ($subPath === '/cash-register/shift/open' || $subPath === '/cash-register/shift/open/')) {
-    $user = requireKitchenUser($jwtSecret, $pdo);
+    $user = requireStaffUser($jwtSecret, $pdo);
     $input = json_decode(file_get_contents('php://input'), true) ?: [];
     $startingFloat = max(0, (int)($input['startingFloat'] ?? 30000));
     $storeId = cashRegisterNormalizeStoreId($input['storeId'] ?? null);
@@ -11685,35 +12623,37 @@ if ($method === 'POST' && ($subPath === '/cash-register/shift/open' || $subPath 
         exit;
     }
 
-    $multi = loadCashRegisterMultiHelper($pdo);
-    $sid = getCashRegisterBranch($multi, $storeId);
-    if (!empty($multi['byStore'][$sid]['currentShift']['isOpen'])) {
-        http_response_code(409);
-        echo json_encode(['error' => ['code' => 'SHIFT_ALREADY_OPEN', 'message' => 'この店舗のレジは既に開設されています。']]);
+    $res = cashRegisterWithLock($pdo, function (&$multi) use ($storeId, $startingFloat, $user) {
+        $sid = getCashRegisterBranch($multi, $storeId);
+        if (!empty($multi['byStore'][$sid]['currentShift']['isOpen'])) {
+            return ['_error' => 409, 'code' => 'SHIFT_ALREADY_OPEN', 'message' => 'この店舗のレジは既に開設されています。'];
+        }
+        $newShift = [
+            'id' => bin2hex(random_bytes(16)),
+            'isOpen' => true,
+            'openedAt' => (new DateTime('now', new DateTimeZone('Asia/Tokyo')))->format(DateTime::ATOM),
+            'openedBy' => $user['name'] ?? 'Staff',
+            'openedById' => $user['id'] ?? null,
+            'startingFloat' => $startingFloat,
+            'storeId' => $sid,
+        ];
+        $multi['byStore'][$sid]['currentShift'] = $newShift;
+        return ['shift' => $newShift];
+    });
+    if (!empty($res['_error'])) {
+        http_response_code((int)$res['_error']);
+        echo json_encode(['error' => ['code' => $res['code'], 'message' => $res['message']]]);
         exit;
     }
 
-    $newShift = [
-        'id' => bin2hex(random_bytes(16)),
-        'isOpen' => true,
-        'openedAt' => (new DateTime('now', new DateTimeZone('Asia/Tokyo')))->format(DateTime::ATOM),
-        'openedBy' => $user['name'] ?? 'Staff',
-        'openedById' => $user['id'] ?? null,
-        'startingFloat' => $startingFloat,
-        'storeId' => $sid,
-    ];
-
-    $multi['byStore'][$sid]['currentShift'] = $newShift;
-    saveCashRegisterMultiHelper($pdo, $multi);
-
     http_response_code(201);
-    echo json_encode(['success' => true, 'shift' => $newShift]);
+    echo json_encode(['success' => true, 'shift' => $res['shift']]);
     exit;
 }
 
 // POST /cash-register/shift/close
 if ($method === 'POST' && ($subPath === '/cash-register/shift/close' || $subPath === '/cash-register/shift/close/')) {
-    $user = requireKitchenUser($jwtSecret, $pdo);
+    $user = requireStaffUser($jwtSecret, $pdo);
     $input = json_decode(file_get_contents('php://input'), true) ?: [];
     $countedTotal = max(0, (int)($input['countedTotal'] ?? 0));
     $denominations = isset($input['denominations']) && is_array($input['denominations']) ? $input['denominations'] : [];
@@ -11725,62 +12665,67 @@ if ($method === 'POST' && ($subPath === '/cash-register/shift/close' || $subPath
         exit;
     }
 
-    $multi = loadCashRegisterMultiHelper($pdo);
-    $sid = getCashRegisterBranch($multi, $storeId);
-    $branch = &$multi['byStore'][$sid];
-    if (empty($branch['currentShift']['isOpen'])) {
-        http_response_code(409);
-        echo json_encode(['error' => ['code' => 'NO_OPEN_SHIFT', 'message' => 'この店舗に開設中のレジがありません。']]);
+    $res = cashRegisterWithLock($pdo, function (&$multi) use ($storeId, $countedTotal, $denominations, $notes, $user) {
+        $sid = getCashRegisterBranch($multi, $storeId);
+        $branch = &$multi['byStore'][$sid];
+        if (empty($branch['currentShift']['isOpen'])) {
+            unset($branch);
+            return ['_error' => 409, 'code' => 'NO_OPEN_SHIFT', 'message' => 'この店舗に開設中のレジがありません。'];
+        }
+
+        $shiftStart = strtotime($branch['currentShift']['openedAt'] ?? '1970-01-01');
+        $shiftCashSales = 0;
+        foreach (($branch['transactions'] ?? []) as $t) {
+            if (empty($t['isVoided']) && ($t['paymentMethod'] ?? '') === 'CASH') {
+                $txTime = strtotime($t['timestamp'] ?? '');
+                if ($txTime >= $shiftStart) $shiftCashSales += (int)($t['total'] ?? 0);
+            }
+        }
+        $shiftIn = 0;
+        $shiftOut = 0;
+        foreach (($branch['movements'] ?? []) as $m) {
+            $mTime = strtotime($m['timestamp'] ?? '');
+            if ($mTime >= $shiftStart) {
+                $amt = (int)($m['amount'] ?? 0);
+                if (($m['type'] ?? '') === 'IN') $shiftIn += $amt;
+                if (($m['type'] ?? '') === 'OUT') $shiftOut += $amt;
+            }
+        }
+
+        $startFloat = (int)($branch['currentShift']['startingFloat'] ?? 0);
+        $expectedTotal = $startFloat + $shiftCashSales + $shiftIn - $shiftOut;
+
+        $closedShift = array_merge($branch['currentShift'], [
+            'isOpen' => false,
+            'closedAt' => (new DateTime('now', new DateTimeZone('Asia/Tokyo')))->format(DateTime::ATOM),
+            'closedBy' => $user['name'] ?? 'Staff',
+            'closedById' => $user['id'] ?? null,
+            'countedTotal' => $countedTotal,
+            'expectedTotal' => $expectedTotal,
+            'variance' => $countedTotal - $expectedTotal,
+            'denominations' => $denominations,
+            'notes' => $notes,
+            'storeId' => $sid,
+        ]);
+
+        $branch['closedShifts'][] = $closedShift;
+        $branch['currentShift'] = null;
+        unset($branch);
+        return ['shift' => $closedShift];
+    });
+    if (!empty($res['_error'])) {
+        http_response_code((int)$res['_error']);
+        echo json_encode(['error' => ['code' => $res['code'], 'message' => $res['message']]]);
         exit;
     }
 
-    $shiftStart = strtotime($branch['currentShift']['openedAt'] ?? '1970-01-01');
-    $shiftCashSales = 0;
-    foreach (($branch['transactions'] ?? []) as $t) {
-        if (empty($t['isVoided']) && ($t['paymentMethod'] ?? '') === 'CASH') {
-            $txTime = strtotime($t['timestamp'] ?? '');
-            if ($txTime >= $shiftStart) $shiftCashSales += (int)($t['total'] ?? 0);
-        }
-    }
-    $shiftIn = 0;
-    $shiftOut = 0;
-    foreach (($branch['movements'] ?? []) as $m) {
-        $mTime = strtotime($m['timestamp'] ?? '');
-        if ($mTime >= $shiftStart) {
-            $amt = (int)($m['amount'] ?? 0);
-            if (($m['type'] ?? '') === 'IN') $shiftIn += $amt;
-            if (($m['type'] ?? '') === 'OUT') $shiftOut += $amt;
-        }
-    }
-
-    $startFloat = (int)($branch['currentShift']['startingFloat'] ?? 0);
-    $expectedTotal = $startFloat + $shiftCashSales + $shiftIn - $shiftOut;
-
-    $closedShift = array_merge($branch['currentShift'], [
-        'isOpen' => false,
-        'closedAt' => (new DateTime('now', new DateTimeZone('Asia/Tokyo')))->format(DateTime::ATOM),
-        'closedBy' => $user['name'] ?? 'Staff',
-        'closedById' => $user['id'] ?? null,
-        'countedTotal' => $countedTotal,
-        'expectedTotal' => $expectedTotal,
-        'variance' => $countedTotal - $expectedTotal,
-        'denominations' => $denominations,
-        'notes' => $notes,
-        'storeId' => $sid,
-    ]);
-
-    $branch['closedShifts'][] = $closedShift;
-    $branch['currentShift'] = null;
-    unset($branch);
-    saveCashRegisterMultiHelper($pdo, $multi);
-
-    echo json_encode(['success' => true, 'shift' => $closedShift]);
+    echo json_encode(['success' => true, 'shift' => $res['shift']]);
     exit;
 }
 
 // POST /cash-register/movement
 if ($method === 'POST' && ($subPath === '/cash-register/movement' || $subPath === '/cash-register/movement/')) {
-    $user = requireKitchenUser($jwtSecret, $pdo);
+    $user = requireStaffUser($jwtSecret, $pdo);
     $input = json_decode(file_get_contents('php://input'), true) ?: [];
     $type = ($input['type'] ?? '') === 'OUT' ? 'OUT' : 'IN';
     $amount = max(1, (int)($input['amount'] ?? 0));
@@ -11793,38 +12738,40 @@ if ($method === 'POST' && ($subPath === '/cash-register/movement' || $subPath ==
         exit;
     }
 
-    $multi = loadCashRegisterMultiHelper($pdo);
-    $sid = getCashRegisterBranch($multi, $storeId);
-    if (empty($multi['byStore'][$sid]['currentShift']['isOpen'])) {
-        http_response_code(409);
-        echo json_encode(['error' => ['code' => 'NO_OPEN_SHIFT', 'message' => 'この店舗のレジを開設してから入出金を登録してください。']]);
+    $res = cashRegisterWithLock($pdo, function (&$multi) use ($storeId, $type, $amount, $reason, $memo, $user) {
+        $sid = getCashRegisterBranch($multi, $storeId);
+        if (empty($multi['byStore'][$sid]['currentShift']['isOpen'])) {
+            return ['_error' => 409, 'code' => 'NO_OPEN_SHIFT', 'message' => 'この店舗のレジを開設してから入出金を登録してください。'];
+        }
+        $movement = [
+            'id' => bin2hex(random_bytes(16)),
+            'timestamp' => (new DateTime('now', new DateTimeZone('Asia/Tokyo')))->format(DateTime::ATOM),
+            'type' => $type,
+            'amount' => $amount,
+            'reason' => $reason,
+            'memo' => $memo,
+            'staffName' => $user['name'] ?? 'Staff',
+            'staffId' => $user['id'] ?? null,
+            'storeId' => $sid,
+        ];
+        $multi['byStore'][$sid]['movements'][] = $movement;
+        return ['movement' => $movement];
+    });
+    if (!empty($res['_error'])) {
+        http_response_code((int)$res['_error']);
+        echo json_encode(['error' => ['code' => $res['code'], 'message' => $res['message']]]);
         exit;
     }
 
-    $movement = [
-        'id' => bin2hex(random_bytes(16)),
-        'timestamp' => (new DateTime('now', new DateTimeZone('Asia/Tokyo')))->format(DateTime::ATOM),
-        'type' => $type,
-        'amount' => $amount,
-        'reason' => $reason,
-        'memo' => $memo,
-        'staffName' => $user['name'] ?? 'Staff',
-        'staffId' => $user['id'] ?? null,
-        'storeId' => $sid,
-    ];
-
-    $multi['byStore'][$sid]['movements'][] = $movement;
-    saveCashRegisterMultiHelper($pdo, $multi);
-
     http_response_code(201);
-    echo json_encode(['success' => true, 'movement' => $movement]);
+    echo json_encode(['success' => true, 'movement' => $res['movement']]);
     exit;
 }
 
 // POST /cash-register/bill
 // Creates an unpaid bill ticket (walk-in, dining-in, takeout, delivery)
 if ($method === 'POST' && ($subPath === '/cash-register/bill' || $subPath === '/cash-register/bill/')) {
-    $user = requireKitchenUser($jwtSecret, $pdo);
+    $user = requireStaffUser($jwtSecret, $pdo);
     $input = json_decode(file_get_contents('php://input'), true) ?: [];
 
     $billStoreId = cashRegisterNormalizeStoreId($input['storeId'] ?? null);
@@ -11981,27 +12928,20 @@ if ($method === 'POST' && ($subPath === '/cash-register/bill' || $subPath === '/
     } catch (Exception $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
         http_response_code(500);
-        echo json_encode(['error' => ['code' => 'CREATE_BILL_FAILED', 'message' => $e->getMessage()]]);
+        error_log('[adarsha-api] CREATE_BILL_FAILED: ' . $e->getMessage());
+        echo json_encode(['error' => ['code' => 'CREATE_BILL_FAILED', 'message' => '会計伝票の作成に失敗しました。時間をおいて再度お試しください。']], JSON_UNESCAPED_UNICODE);
         exit;
     }
 }
 
 // POST /cash-register/transaction
 if ($method === 'POST' && ($subPath === '/cash-register/transaction' || $subPath === '/cash-register/transaction/')) {
-    $user = requireKitchenUser($jwtSecret, $pdo);
+    $user = requireStaffUser($jwtSecret, $pdo);
     $input = json_decode(file_get_contents('php://input'), true) ?: [];
     $storeId = cashRegisterNormalizeStoreId($input['storeId'] ?? null);
     if (!$storeId) {
         http_response_code(400);
         echo json_encode(['error' => ['code' => 'STORE_REQUIRED', 'message' => '店舗（storeId）を指定してください。']]);
-        exit;
-    }
-
-    $multi = loadCashRegisterMultiHelper($pdo);
-    $sid = getCashRegisterBranch($multi, $storeId);
-    if (empty($multi['byStore'][$sid]['currentShift']['isOpen'])) {
-        http_response_code(409);
-        echo json_encode(['error' => ['code' => 'NO_OPEN_SHIFT', 'message' => 'この店舗のレジを開設してから会計してください。店舗を選んで「レジ開設」を押してください。']]);
         exit;
     }
 
@@ -12014,111 +12954,138 @@ if ($method === 'POST' && ($subPath === '/cash-register/transaction' || $subPath
         }
     }
 
-    $completedOrderIds = [];
-    $markCompleted = !isset($input['markCompleted']) || (bool)$input['markCompleted'];
-    if ($markCompleted && !empty($orderIdsToComplete)) {
-        $inPlaceholders = implode(',', array_fill(0, count($orderIdsToComplete), '?'));
-        try {
-            $sel = $pdo->prepare("SELECT id, status FROM PickupOrder WHERE id IN ($inPlaceholders)");
-            $sel->execute($orderIdsToComplete);
-            $rows = $sel->fetchAll() ?: [];
-            foreach ($rows as $row) {
-                if (($row['status'] ?? '') === 'COMPLETED') {
+    $txId = bin2hex(random_bytes(16));
+    $res = cashRegisterWithLock($pdo, function (&$multi) use ($pdo, $storeId, $input, $user, $orderIdsToComplete, $txId) {
+        $sid = getCashRegisterBranch($multi, $storeId);
+        if (empty($multi['byStore'][$sid]['currentShift']['isOpen'])) {
+            return ['_error' => 409, 'code' => 'NO_OPEN_SHIFT', 'message' => 'この店舗のレジを開設してから会計してください。店舗を選んで「レジ開設」を押してください。'];
+        }
+
+        $completedOrderIds = [];
+        $markCompleted = !isset($input['markCompleted']) || (bool)$input['markCompleted'];
+        if ($markCompleted && !empty($orderIdsToComplete)) {
+            $inPlaceholders = implode(',', array_fill(0, count($orderIdsToComplete), '?'));
+            try {
+                $sel = $pdo->prepare("SELECT id, status, customerId, stampAwarded, number, total, grandTotal, fulfillment, tableNumber FROM PickupOrder WHERE id IN ($inPlaceholders)");
+                $sel->execute($orderIdsToComplete);
+                $rows = $sel->fetchAll() ?: [];
+                foreach ($rows as $row) {
+                    if (($row['status'] ?? '') === 'COMPLETED') {
+                        $completedOrderIds[] = $row['id'];
+                        continue;
+                    }
+                    $up = $pdo->prepare("UPDATE PickupOrder SET status = 'COMPLETED', completedAt = NOW(), updatedAt = NOW() WHERE id = ? AND status != 'COMPLETED'");
+                    $up->execute([$row['id']]);
+                    if ($up->rowCount() === 1 && !empty($row['customerId']) && empty($row['stampAwarded'])) {
+                        settleMemberStampOnOrder($pdo, $row);
+                    }
                     $completedOrderIds[] = $row['id'];
-                    continue;
                 }
-                $up = $pdo->prepare("UPDATE PickupOrder SET status = 'COMPLETED', completedAt = NOW(), updatedAt = NOW() WHERE id = ?");
-                $up->execute([$row['id']]);
-                $completedOrderIds[] = $row['id'];
-            }
-        } catch (\Throwable $e) {}
+            } catch (\Throwable $e) {}
+        }
+
+        $tableNumToSettle = trim((string)($input['tableNumber'] ?? ''));
+        if ($tableNumToSettle !== '' && strtoupper((string)($input['fulfillment'] ?? '')) === 'DINE_IN') {
+            try {
+                adarshaSettleTableSession($pdo, $sid, $tableNumToSettle, 'STAFF', $txId);
+            } catch (\Throwable $e) {}
+        }
+
+        $transaction = [
+            'id' => $txId,
+            'timestamp' => (new DateTime('now', new DateTimeZone('Asia/Tokyo')))->format(DateTime::ATOM),
+            'orderId' => $input['orderId'] ?? ($orderIdsToComplete[0] ?? null),
+            'orderIds' => $orderIdsToComplete,
+            'completedOrderIds' => $completedOrderIds,
+            'squarePaymentId' => !empty($input['squarePaymentId']) ? trim((string)$input['squarePaymentId']) : null,
+            'orderNumber' => isset($input['orderNumber']) ? (int)$input['orderNumber'] : null,
+            'tableNumber' => $input['tableNumber'] ?? null,
+            'type' => in_array($input['type'] ?? '', ['ORDER_SETTLEMENT', 'WALK_IN', 'REFUND'], true) ? $input['type'] : 'ORDER_SETTLEMENT',
+            'fulfillment' => $input['fulfillment'] ?? null,
+            'customerName' => $input['customerName'] ?? null,
+            'itemsSummary' => trim($input['itemsSummary'] ?? 'Menu Items'),
+            'items' => isset($input['items']) && is_array($input['items']) ? $input['items'] : [],
+            'subtotal' => (int)($input['subtotal'] ?? 0),
+            'tax' => (int)($input['tax'] ?? 0),
+            'taxRate' => (int)($input['taxRate'] ?? 10),
+            'originalTotal' => isset($input['originalTotal']) ? (int)$input['originalTotal'] : null,
+            'discount' => (int)($input['discount'] ?? 0),
+            'discountReason' => $input['discountReason'] ?? null,
+            'total' => (int)($input['total'] ?? 0),
+            'paymentMethod' => $input['paymentMethod'] ?? 'CASH',
+            'amountTendered' => (int)($input['amountTendered'] ?? 0),
+            'changeAmount' => (int)($input['changeAmount'] ?? 0),
+            'storeId' => $sid,
+            'storeName' => $input['storeName'] ?? null,
+            'note' => $input['note'] ?? null,
+            'staffName' => $user['name'] ?? 'Staff',
+            'staffId' => $user['id'] ?? null,
+        ];
+
+        $multi['byStore'][$sid]['transactions'][] = $transaction;
+        return ['transaction' => $transaction];
+    });
+    if (!empty($res['_error'])) {
+        http_response_code((int)$res['_error']);
+        echo json_encode(['error' => ['code' => $res['code'], 'message' => $res['message']]]);
+        exit;
     }
 
-    $transaction = [
-        'id' => bin2hex(random_bytes(16)),
-        'timestamp' => (new DateTime('now', new DateTimeZone('Asia/Tokyo')))->format(DateTime::ATOM),
-        'orderId' => $input['orderId'] ?? ($orderIdsToComplete[0] ?? null),
-        'orderIds' => $orderIdsToComplete,
-        'completedOrderIds' => $completedOrderIds,
-        'squarePaymentId' => !empty($input['squarePaymentId']) ? trim((string)$input['squarePaymentId']) : null,
-        'orderNumber' => isset($input['orderNumber']) ? (int)$input['orderNumber'] : null,
-        'tableNumber' => $input['tableNumber'] ?? null,
-        'type' => in_array($input['type'] ?? '', ['ORDER_SETTLEMENT', 'WALK_IN', 'REFUND'], true) ? $input['type'] : 'ORDER_SETTLEMENT',
-        'fulfillment' => $input['fulfillment'] ?? null,
-        'customerName' => $input['customerName'] ?? null,
-        'itemsSummary' => trim($input['itemsSummary'] ?? 'Menu Items'),
-        'items' => isset($input['items']) && is_array($input['items']) ? $input['items'] : [],
-        'subtotal' => (int)($input['subtotal'] ?? 0),
-        'tax' => (int)($input['tax'] ?? 0),
-        'taxRate' => (int)($input['taxRate'] ?? 10),
-        'originalTotal' => isset($input['originalTotal']) ? (int)$input['originalTotal'] : null,
-        'discount' => (int)($input['discount'] ?? 0),
-        'discountReason' => $input['discountReason'] ?? null,
-        'total' => (int)($input['total'] ?? 0),
-        'paymentMethod' => $input['paymentMethod'] ?? 'CASH',
-        'amountTendered' => (int)($input['amountTendered'] ?? 0),
-        'changeAmount' => (int)($input['changeAmount'] ?? 0),
-        'storeId' => $sid,
-        'storeName' => $input['storeName'] ?? null,
-        'note' => $input['note'] ?? null,
-        'staffName' => $user['name'] ?? 'Staff',
-        'staffId' => $user['id'] ?? null,
-    ];
-
-    $multi['byStore'][$sid]['transactions'][] = $transaction;
-    saveCashRegisterMultiHelper($pdo, $multi);
-
     http_response_code(201);
-    echo json_encode(['success' => true, 'transaction' => $transaction]);
+    echo json_encode(['success' => true, 'transaction' => $res['transaction']]);
     exit;
 }
 
 // POST /cash-register/transaction/:id/void
 if ($method === 'POST' && preg_match('#^/cash-register/transaction/([a-zA-Z0-9_-]+)/void/?$#', $subPath, $matches)) {
-    $user = requireKitchenUser($jwtSecret, $pdo);
+    $user = requireStaffUser($jwtSecret, $pdo);
     $targetId = $matches[1];
 
-    $multi = loadCashRegisterMultiHelper($pdo);
-    $found = false;
-    $reopenIds = [];
-    foreach ($multi['byStore'] as $sid => &$branch) {
-        foreach ($branch['transactions'] as &$t) {
-            if (($t['id'] ?? '') === $targetId) {
-                $t['isVoided'] = true;
-                $found = true;
-                $reopenIds = array_values(array_unique(array_filter(array_merge(
-                    is_array($t['completedOrderIds'] ?? null) ? $t['completedOrderIds'] : [],
-                    is_array($t['orderIds'] ?? null) ? $t['orderIds'] : [],
-                    !empty($t['orderId']) ? [$t['orderId']] : []
-                ))));
-                break 2;
+    $res = cashRegisterWithLock($pdo, function (&$multi) use ($pdo, $targetId) {
+        $found = false;
+        $reopenIds = [];
+        foreach ($multi['byStore'] as $sid => &$branch) {
+            foreach ($branch['transactions'] as &$t) {
+                if (($t['id'] ?? '') === $targetId) {
+                    $t['isVoided'] = true;
+                    $found = true;
+                    $reopenIds = array_values(array_unique(array_filter(array_merge(
+                        is_array($t['completedOrderIds'] ?? null) ? $t['completedOrderIds'] : [],
+                        is_array($t['orderIds'] ?? null) ? $t['orderIds'] : [],
+                        !empty($t['orderId']) ? [$t['orderId']] : []
+                    ))));
+                    break 2;
+                }
             }
         }
-    }
-    unset($t, $branch);
+        unset($t, $branch);
 
-    if (!$found) {
-        http_response_code(404);
-        echo json_encode(['error' => ['code' => 'NOT_FOUND', 'message' => 'Transaction not found']]);
+        if (!$found) {
+            return ['_error' => 404, 'code' => 'NOT_FOUND', 'message' => 'Transaction not found'];
+        }
+
+        if (!empty($reopenIds)) {
+            try {
+                $ph = implode(',', array_fill(0, count($reopenIds), '?'));
+                $pdo->prepare("UPDATE PickupOrder SET status = 'READY', completedAt = NULL, updatedAt = NOW() WHERE id IN ($ph) AND status = 'COMPLETED'")
+                    ->execute($reopenIds);
+            } catch (\Throwable $e) {}
+        }
+        return ['ok' => true];
+    });
+    if (!empty($res['_error'])) {
+        http_response_code((int)$res['_error']);
+        echo json_encode(['error' => ['code' => $res['code'], 'message' => $res['message']]]);
         exit;
     }
 
-    if (!empty($reopenIds)) {
-        try {
-            $ph = implode(',', array_fill(0, count($reopenIds), '?'));
-            $pdo->prepare("UPDATE PickupOrder SET status = 'READY', completedAt = NULL, updatedAt = NOW() WHERE id IN ($ph) AND status = 'COMPLETED'")
-                ->execute($reopenIds);
-        } catch (\Throwable $e) {}
-    }
-
-    saveCashRegisterMultiHelper($pdo, $multi);
     echo json_encode(['success' => true, 'message' => 'Transaction voided']);
     exit;
 }
 
 // GET /cash-register/shifts?storeId=
 if ($method === 'GET' && ($subPath === '/cash-register/shifts' || $subPath === '/cash-register/shifts/')) {
-    $user = requireKitchenUser($jwtSecret, $pdo);
+    $user = requireStaffUser($jwtSecret, $pdo);
     $multi = loadCashRegisterMultiHelper($pdo);
     $storeId = cashRegisterNormalizeStoreId($_GET['storeId'] ?? null);
     header('Content-Type: application/json');
@@ -12147,7 +13114,7 @@ if ($method === 'GET' && ($subPath === '/cash-register/shifts' || $subPath === '
 
 // GET /cash-register/sales?storeId=
 if ($method === 'GET' && ($subPath === '/cash-register/sales' || $subPath === '/cash-register/sales/')) {
-    $user = requireKitchenUser($jwtSecret, $pdo);
+    $user = requireStaffUser($jwtSecret, $pdo);
     $multi = loadCashRegisterMultiHelper($pdo);
     $storeId = cashRegisterNormalizeStoreId($_GET['storeId'] ?? null);
     $todayPrefix = (new DateTime('now', new DateTimeZone('Asia/Tokyo')))->format('Y-m-d');

@@ -44,7 +44,7 @@ function ReviewCard({
     <article ref={cardRef} className="gr-card">
       <header>
         <SafeImage
-          src={review.authorPhoto}
+          src={review.authorPhoto ?? undefined}
           alt=""
           width={40}
           height={40}

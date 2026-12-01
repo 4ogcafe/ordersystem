@@ -5,35 +5,30 @@
  */
 import 'dotenv/config';
 import bcrypt from 'bcryptjs';
-import { MongoClient, ObjectId } from 'mongodb';
+import { prisma } from '../src/lib/prisma.js';
 
 const MIN_PASSWORD_LENGTH = 12;
 const BCRYPT_COST = 12;
 
 async function main() {
-  const email = process.env.ADMIN_EMAIL?.trim();
+  const email = process.env.ADMIN_EMAIL?.trim().toLowerCase();
   const password = process.env.ADMIN_PASSWORD ?? '';
   const name = process.env.ADMIN_NAME?.trim() || 'Admin';
 
   if (!email) throw new Error('Set ADMIN_EMAIL');
   if (password.length < MIN_PASSWORD_LENGTH) throw new Error(`ADMIN_PASSWORD must be at least ${MIN_PASSWORD_LENGTH} characters`);
 
-  const client = new MongoClient(process.env.DATABASE_URL || 'mongodb://localhost:27017/adarsharestro');
   try {
-    const users = client.db().collection('User');
     const passwordHash = await bcrypt.hash(password, BCRYPT_COST);
-    const now = new Date();
-    const result = await users.updateOne(
-      { email },
-      {
-        $set: { passwordHash, role: 'ADMIN', isActive: true, updatedAt: now },
-        $setOnInsert: { _id: new ObjectId(), email, name, createdAt: now },
-      },
-      { upsert: true },
-    );
-    console.log(result.upsertedCount ? `Created admin ${email}` : `Reset password and admin role for ${email}`);
+    const existing = await prisma.user.findUnique({ where: { email }, select: { id: true } });
+    await prisma.user.upsert({
+      where: { email },
+      create: { email, name, role: 'ADMIN', isActive: true, passwordHash },
+      update: { passwordHash, role: 'ADMIN', isActive: true },
+    });
+    console.log(existing ? `Reset password and admin role for ${email}` : `Created admin ${email}`);
   } finally {
-    await client.close();
+    await prisma.$disconnect();
   }
 }
 

@@ -84,9 +84,10 @@ function triggerStorageSync(type: string) {
 // -------------------------------------------------------------
 if (typeof window !== 'undefined') {
   try {
-    // If staff was NOT remembered, remove any lingering localStorage staff token
+    // Staff auth now relies on httpOnly cookies only; never keep staff JWTs in JS-accessible storage.
+    sessionStorage.removeItem(STAFF_TOKEN_KEY);
+    localStorage.removeItem(STAFF_TOKEN_KEY);
     if (localStorage.getItem(STAFF_REMEMBER_KEY) !== 'true') {
-      localStorage.removeItem(STAFF_TOKEN_KEY);
       localStorage.removeItem(STAFF_USER_KEY);
     }
     // If customer was NOT remembered, remove any lingering localStorage customer token
@@ -128,18 +129,19 @@ export function getStaffUser(): any | null {
   }
 }
 
-export function setStaffSession(token: string, user?: any, rememberMe = false): void {
+export function setStaffSession(_token?: string | null, user?: any, rememberMe = false): void {
   if (typeof window === 'undefined') return;
 
-  // Always store in sessionStorage for current session performance
-  sessionStorage.setItem(STAFF_TOKEN_KEY, token);
+  // Staff sessions are cookie-authenticated. Keep token storage empty to reduce XSS blast radius.
+  sessionStorage.removeItem(STAFF_TOKEN_KEY);
+  localStorage.removeItem(STAFF_TOKEN_KEY);
+
   if (user) {
     sessionStorage.setItem(STAFF_USER_KEY, JSON.stringify(user));
   }
 
   if (rememberMe) {
     localStorage.setItem(STAFF_REMEMBER_KEY, 'true');
-    localStorage.setItem(STAFF_TOKEN_KEY, token);
     if (user) {
       localStorage.setItem(STAFF_USER_KEY, JSON.stringify(user));
     }

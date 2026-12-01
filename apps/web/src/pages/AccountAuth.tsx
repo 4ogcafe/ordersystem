@@ -399,7 +399,7 @@ export default function AccountAuth({ mode }: { mode: 'login' | 'register' | 've
                 </div>
 
                 <p style={{ margin: 0, fontSize: '0.88rem', color: '#4b5563', lineHeight: 1.6 }}>
-                  メール宛に届いた<strong>6桁の確認コード</strong>を入力して認証を完了してください。（送信元: <code>4ogcafe@gmail.com</code>）
+                  メール宛に届いた<strong>6桁の確認コード</strong>を入力して認証を完了してください。（届かない場合は迷惑メールフォルダもご確認ください）
                 </p>
 
                 {infoMsg && (

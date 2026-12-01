@@ -199,7 +199,7 @@ export default function DineInOrderExperience({
   fulfillment = 'DINE_IN',
   qrSession,
   onSwitchToTakeout,
-  onSwitchToDineIn,
+  onSwitchToDineIn: _onSwitchToDineIn,
   onOpenChoiceModal,
   onExitTable,
 }: DineInOrderExperienceProps) {
@@ -1023,6 +1023,7 @@ export default function DineInOrderExperience({
           tableNumber: tableNumber.trim(),
           storeId: selectedStore.id,
           reason,
+          qrSessionToken: qrSession?.sessionToken || getStoredQrSession()?.sessionToken,
         }),
       });
       if (res.ok) {
@@ -1058,6 +1059,7 @@ export default function DineInOrderExperience({
           tableNumber: tableNumber.trim(),
           storeId: selectedStore.id,
           paymentMethod,
+          qrSessionToken: qrSession?.sessionToken || getStoredQrSession()?.sessionToken,
         }),
       });
       if (res.ok) {
@@ -1441,7 +1443,7 @@ export default function DineInOrderExperience({
         title={lang === 'ja' ? '最上部へ戻る' : 'Scroll to top'}
       >
         <ChevronUp size={20} strokeWidth={2.8} />
-        <span className="dio-scroll-top-label">TOP</span>
+        <span className="dio-scroll-top-label">{lang === 'ja' ? '上へ' : 'TOP'}</span>
       </button>
 
       {/* ── STICKY FLOATING BOTTOM CART BAR (Exact screenshot design) ── */}
@@ -2642,8 +2644,8 @@ export default function DineInOrderExperience({
 
                       <p style={{ margin: 0, fontSize: '0.8rem', color: '#4b5563', lineHeight: 1.5 }}>
                         {lang === 'ja'
-                          ? '届いた6桁の数字を入力してアカウントを有効化してください。（送信元: 4ogcafe@gmail.com）'
-                          : 'Enter the 6-digit code sent to your email to activate your account. (From: 4ogcafe@gmail.com)'}
+                          ? '届いた6桁の数字を入力してアカウントを有効化してください。'
+                          : 'Enter the 6-digit code sent to your email to activate your account.'}
                       </p>
 
                       {authInfoMsg && (

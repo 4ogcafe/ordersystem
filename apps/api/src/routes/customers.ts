@@ -18,6 +18,7 @@ import { loadSettings } from '../services/settings-store.js';
 import { stampCardFor } from '../services/stamps.js';
 import { stampConfig } from '../lib/stamps.js';
 import { stampEvents } from '../lib/stamp-events.js';
+import { notifyMemberWelcome } from '../services/mailer.js';
 
 const router = express.Router();
 
@@ -41,12 +42,40 @@ const passwordSchema = z.object({ currentPassword: z.string().min(1).max(200), n
 const resetSchema = z.object({ password });
 const adjustSchema = z.object({ points: z.number().int().min(-1_000_000).max(1_000_000).refine((n) => n !== 0), note: optionalText(200) });
 
+const RESERVED_PREFERENCE_KEYS = ['gamePlaysUsed', 'lastGamePlayAt', 'lastGamePrize', 'sessionEpoch'] as const;
+
+function canonicalLimiterEmail(raw: unknown): string {
+  return String(raw ?? '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toLowerCase()
+    .slice(0, 254);
+}
+
+function sessionEpochOf(preferences: unknown): number {
+  const prefs = (preferences as Record<string, unknown> | null) ?? {};
+  return typeof prefs.sessionEpoch === 'number' ? prefs.sessionEpoch : 0;
+}
+
 const registerLimiter = rateLimit({ windowMs: HOUR_MS, max: config.registerMaxPerHour, key: (req) => req.ip ?? 'unknown' });
+const loginIpLimiter = rateLimit({
+  windowMs: LOGIN_WINDOW_MS,
+  max: 30,
+  failuresOnly: true,
+  key: (req) => `cust-ip:${req.ip ?? 'unknown'}`,
+});
 const loginLimiter = rateLimit({
   windowMs: LOGIN_WINDOW_MS,
   max: 10,
   failuresOnly: true,
-  key: (req) => `${req.ip}|${String(req.body?.email ?? '').trim().toLowerCase()}`,
+  key: (req) => `${req.ip}|${canonicalLimiterEmail(req.body?.email)}`,
+});
+const passwordVerifyLimiter = rateLimit({
+  windowMs: LOGIN_WINDOW_MS,
+  max: 10,
+  failuresOnly: true,
+  key: (req) => `cust-pw:${req.customer?.id ?? req.ip ?? 'unknown'}`,
 });
 
 let dummyHash: string | undefined;
@@ -77,17 +106,18 @@ router.post('/register', registerLimiter, async (req, res) => {
 
   issueCustomerSession(res, customer.id);
   const saved = await prisma.customer.findUnique({ where: { id: customer.id } });
+  void notifyMemberWelcome({ email: customer.email, name: customer.name }).catch(() => undefined);
   res.status(201).json({ customer: publicProfile(saved as unknown as Record<string, unknown>) });
 });
 
-router.post('/login', loginLimiter, async (req, res) => {
+router.post('/login', loginIpLimiter, loginLimiter, async (req, res) => {
   const input = loginSchema.parse(req.body);
   const customer = await prisma.customer.findUnique({ where: { email: input.email } });
   const matches = await bcrypt.compare(input.password, customer?.passwordHash ?? (await getDummyHash()));
   if (!customer || !matches || customer.isActive === false) {
     throw new AppError(401, 'INVALID_CREDENTIALS', 'メールアドレスまたはパスワードが正しくありません。');
   }
-  issueCustomerSession(res, customer.id);
+  issueCustomerSession(res, customer.id, sessionEpochOf(customer.preferences));
   res.json({ customer: publicProfile(customer as unknown as Record<string, unknown>) });
 });
 
@@ -113,7 +143,22 @@ router.get('/me', optionalCustomer, async (req, res) => {
 });
 
 router.put('/me', requireCustomer, async (req, res) => {
-  const update = { ...profileUpdate(profileSchema.parse(req.body)), updatedAt: new Date() };
+  const update: Record<string, unknown> = { ...profileUpdate(profileSchema.parse(req.body)), updatedAt: new Date() };
+  if (update.preferences && typeof update.preferences === 'object') {
+    const current = await prisma.customer.findUnique({
+      where: { id: req.customer!.id },
+      select: { preferences: true },
+    });
+    const existingPrefs = (current?.preferences as Record<string, unknown> | null) ?? {};
+    const mergedPrefs: Record<string, unknown> = { ...(update.preferences as Record<string, unknown>) };
+    // Never allow customer-writable profile updates to wipe server-managed game/session state.
+    for (const reservedKey of RESERVED_PREFERENCE_KEYS) {
+      if (reservedKey in existingPrefs) {
+        mergedPrefs[reservedKey] = existingPrefs[reservedKey];
+      }
+    }
+    update.preferences = mergedPrefs;
+  }
   const customer = await prisma.customer.update({
     where: { id: req.customer!.id },
     data: update as Parameters<typeof prisma.customer.update>[0]['data'],
@@ -129,7 +174,7 @@ async function verifiedCustomer(customerId: string, currentPassword: string) {
   return customer;
 }
 
-router.put('/me/email', requireCustomer, async (req, res) => {
+router.put('/me/email', requireCustomer, passwordVerifyLimiter, async (req, res) => {
   const input = emailChangeSchema.parse(req.body);
   await verifiedCustomer(req.customer!.id, input.currentPassword);
   const existing = await prisma.customer.findUnique({ where: { email: input.email } });
@@ -141,7 +186,7 @@ router.put('/me/email', requireCustomer, async (req, res) => {
   res.json({ customer: customer && publicProfile(customer as unknown as Record<string, unknown>) });
 });
 
-router.delete('/me', requireCustomer, async (req, res) => {
+router.delete('/me', requireCustomer, passwordVerifyLimiter, async (req, res) => {
   const { currentPassword } = deleteSchema.parse(req.body);
   const customer = await verifiedCustomer(req.customer!.id, currentPassword);
   const active = await prisma.pickupOrder.count({
@@ -177,16 +222,22 @@ router.delete('/me', requireCustomer, async (req, res) => {
   res.status(204).end();
 });
 
-router.put('/me/password', requireCustomer, async (req, res) => {
+router.put('/me/password', requireCustomer, passwordVerifyLimiter, async (req, res) => {
   const input = passwordSchema.parse(req.body);
   const customer = await prisma.customer.findUnique({ where: { id: req.customer!.id } });
   if (!customer || !(await bcrypt.compare(input.currentPassword, customer.passwordHash))) {
     throw new AppError(400, 'WRONG_PASSWORD', '現在のパスワードが正しくありません。');
   }
+  const prefs = (customer.preferences as Record<string, unknown> | null) ?? {};
+  const nextEpoch = sessionEpochOf(prefs) + 1;
   await prisma.customer.update({
     where: { id: customer.id },
-    data: { passwordHash: await bcrypt.hash(input.newPassword, BCRYPT_COST) },
+    data: {
+      passwordHash: await bcrypt.hash(input.newPassword, BCRYPT_COST),
+      preferences: { ...prefs, sessionEpoch: nextEpoch } as Prisma.InputJsonValue,
+    },
   });
+  issueCustomerSession(res, customer.id, nextEpoch);
   res.json({ success: true });
 });
 
@@ -444,11 +495,17 @@ router.post('/:id/password', requireAdmin, async (req, res) => {
   const id = idParam(req.params);
   const input = resetSchema.parse(req.body);
   const passwordHash = await bcrypt.hash(input.password, BCRYPT_COST);
-  try {
-    await prisma.customer.update({ where: { id }, data: { passwordHash } });
-  } catch {
-    throw notFound('Customer');
-  }
+  const existing = await prisma.customer.findUnique({ where: { id }, select: { id: true, preferences: true } });
+  if (!existing) throw notFound('Customer');
+  const prefs = (existing.preferences as Record<string, unknown> | null) ?? {};
+  const nextEpoch = sessionEpochOf(prefs) + 1;
+  await prisma.customer.update({
+    where: { id },
+    data: {
+      passwordHash,
+      preferences: { ...prefs, sessionEpoch: nextEpoch } as Prisma.InputJsonValue,
+    },
+  });
   await prisma.auditLog.create({
     data: {
       userId: req.user!.id,

@@ -39,7 +39,7 @@ export const config = {
   // Orders allowed per IP per hour (spam protection). Higher default: restaurant Wi‑Fi NATs many phones onto one IP.
   orderMaxPerHour: Number(process.env.ORDER_MAX_PER_HOUR) || 120,
   // Extra headroom for verified table QR / dine-in orders (per store+table bucket).
-  dineInOrderMaxPerHour: Number(process.env.DINE_IN_ORDER_MAX_PER_HOUR) || 60,
+  dineInOrderMaxPerHour: Number(process.env.DINE_IN_ORDER_MAX_PER_HOUR) || 240,
   // Google Places API key (server only) for showing the restaurant's Google rating and reviews.
   googlePlacesApiKey: process.env.GOOGLE_PLACES_API_KEY?.trim() || '',
   // Single store for all food/menu images: monorepo-root `uploads/` (override with UPLOAD_DIR).
@@ -67,13 +67,14 @@ export const config = {
   },
   mail: {
     mailer: process.env.MAIL_MAILER?.trim() || 'smtp',
-    host: process.env.MAIL_HOST?.trim() || process.env.SMTP_HOST?.trim() || 'smtp.gmail.com',
+    host: process.env.MAIL_HOST?.trim() || process.env.SMTP_HOST?.trim() || 'smtp.hostinger.com',
     port: Number(process.env.MAIL_PORT || process.env.SMTP_PORT || 465) || 465,
-    username: process.env.MAIL_USERNAME?.trim() || process.env.SMTP_USERNAME?.trim() || '',
-    password: process.env.MAIL_PASSWORD?.trim() || process.env.SMTP_PASSWORD?.trim() || '',
-    // smtps (465) or tls/starttls (587)
+    username: process.env.MAIL_USERNAME?.trim() || process.env.SMTP_USERNAME?.trim() || 'info@adarsha.jp',
+    password: process.env.MAIL_PASSWORD?.trim() || process.env.SMTP_PASSWORD?.trim() || process.env.GMAIL_APP_PASSWORD?.trim() || '',
+    // smtps (465) or starttls (587) or none
     encryption: (process.env.MAIL_ENCRYPTION?.trim() || 'smtps').toLowerCase(),
-    fromAddress: (process.env.MAIL_FROM_ADDRESS || '').replace(/^["']|["']$/g, '').trim() || '',
+    fromAddress: (process.env.MAIL_FROM_ADDRESS || 'info@adarsha.jp').replace(/^["']|["']$/g, '').trim() || 'info@adarsha.jp',
     fromName: (process.env.MAIL_FROM_NAME || 'アダルサ (Adarsha)').replace(/^["']|["']$/g, '').trim() || 'アダルサ (Adarsha)',
+    notifyAddress: (process.env.MAIL_NOTIFY_ADDRESS || '').replace(/^["']|["']$/g, '').trim() || '',
   },
 };

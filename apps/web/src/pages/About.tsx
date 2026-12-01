@@ -26,6 +26,7 @@ export default function About() {
   }, []);
 
   const heroSrc = aboutImage(settings.aboutHeroImage, ABOUT_IMAGE_DEFAULTS.hero);
+  const ogHeroUrl = heroSrc.startsWith('http') ? heroSrc : `https://adarsha.jp${heroSrc.startsWith('/') ? '' : '/'}${heroSrc}`;
   const storySrc = aboutImage(settings.aboutStoryImage, ABOUT_IMAGE_DEFAULTS.story);
   const spiceSrc = aboutImage(settings.aboutSpiceImage, ABOUT_IMAGE_DEFAULTS.spice);
   const chefSrc = aboutImage(settings.aboutChefImage, ABOUT_IMAGE_DEFAULTS.chef);
@@ -41,11 +42,11 @@ export default function About() {
       <meta property="og:description" content="埼玉県熊谷市の本格インド料理店アダルサの物語、伝統スパイスへのこだわり、特注の備長炭タンドール窯、シェフをご紹介します。" />
       <meta property="og:type" content="website" />
       <meta property="og:url" content="https://adarsha.jp/about" />
-      <meta property="og:image" content={heroSrc} />
+      <meta property="og:image" content={ogHeroUrl} />
       <meta name="twitter:card" content="summary_large_image" />
       <meta name="twitter:title" content="私たちについて | Adarsha (アダルサ)" />
       <meta name="twitter:description" content="熊谷の本格インド料理店アダルサの物語、スパイスへのこだわり、シェフをご紹介します。" />
-      <meta name="twitter:image" content={heroSrc} />
+      <meta name="twitter:image" content={ogHeroUrl} />
 
       {/* Structured Data */}
       <script

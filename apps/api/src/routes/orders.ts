@@ -16,11 +16,12 @@ import {
   isTableLockedForToken,
 } from '../lib/table-session.js';
 import { rateLimit } from '../middleware/rateLimit.js';
-import { MAX_QUANTITY, pricingSummary, quoteOrder, type OrderLine } from '../services/order-pricing.js';
+import { MAX_QUANTITY, pricingSummary, quoteOrder, type OrderLine, type OrderLineOption } from '../services/order-pricing.js';
 import { changePoints } from '../services/points.js';
 import { loadSettings } from '../services/settings-store.js';
 import { awardStamp, releaseReward, useReward } from '../services/stamps.js';
 import { notifyOrderReady } from '../services/push.js';
+import { notifyNewOrderEmails, notifyOrderReadyEmail } from '../services/mailer.js';
 import { stampAmount } from '../lib/stamps.js';
 import { prisma } from '../lib/prisma.js';
 import { getStoredStores, type StoreLocation } from './stores.js';
@@ -37,7 +38,6 @@ const MAX_POINTS_PER_ORDER = 1_000_000;
 const HISTORY_LIMIT = 200;
 const TOKEN_BYTES = 16;
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{22}$/;
-const MAX_DINE_IN_OPTION_ADJUST = 8_000;
 
 export const ORDER_STATUSES = ['NEW', 'CONFIRMED', 'READY', 'COMPLETED', 'CANCELLED'] as const;
 type OrderStatus = (typeof ORDER_STATUSES)[number];
@@ -134,17 +134,37 @@ function isStructuredOption(opt: z.infer<typeof cartLineOptionSchema>): opt is {
   return 'groupId' in opt && 'optionId' in opt;
 }
 
+function toQuoteItems(
+  rawItems: z.infer<typeof cartSchema.items>,
+): { itemId: string; quantity: number; optionAdjust?: number; options?: OrderLineOption[] }[] {
+  return rawItems.map((it) => ({
+    itemId: it.itemId,
+    quantity: it.quantity,
+    optionAdjust: it.optionAdjust,
+    options: (it.options || [])
+      .filter(isStructuredOption)
+      .map((opt) => ({
+        groupId: opt.groupId,
+        groupNameJa: opt.groupNameJa ?? '',
+        optionId: opt.optionId,
+        nameJa: opt.nameJa ?? '',
+        priceAdjust: opt.priceAdjust ?? 0,
+      })),
+  }));
+}
+
 const statusSchema = z.object({ status: z.enum(ORDER_STATUSES) });
 const listQuerySchema = z.object({ scope: z.enum(['active', 'history', 'cashier']).default('active') });
 
 const orderLimiter = rateLimit({
   windowMs: ORDER_WINDOW_MS,
-  // Dine-in QR seats share restaurant Wi‑Fi — bucket by store+table, with a higher ceiling.
+  // Dine-in QR seats share restaurant Wi‑Fi — bucket by store+table when a QR session token is present.
   max: (req) => {
     const body = (req.body ?? {}) as { fulfillment?: string; qrSessionToken?: string };
     const hasQr =
       Boolean(body.qrSessionToken) ||
       Boolean(req.header('X-QR-Session')) ||
+      String(req.headers.cookie || '').includes('kalpana_qr_session=') ||
       String(body.fulfillment || '').toUpperCase() === 'DINE_IN';
     return hasQr ? config.dineInOrderMaxPerHour : config.orderMaxPerHour;
   },
@@ -156,10 +176,13 @@ const orderLimiter = rateLimit({
       qrSessionToken?: string;
     };
     const fulfillment = String(body.fulfillment || '').toUpperCase();
-    const table = String(body.tableNumber || '').trim();
-    const store = String(body.storeId || '').trim();
-    const hasQr = Boolean(body.qrSessionToken) || Boolean(req.header('X-QR-Session'));
-    if (fulfillment === 'DINE_IN' && (hasQr || table)) {
+    const hasQr =
+      Boolean(body.qrSessionToken) ||
+      Boolean(req.header('X-QR-Session')) ||
+      String(req.headers.cookie || '').includes('kalpana_qr_session=');
+    if (fulfillment === 'DINE_IN' && hasQr) {
+      const table = String(body.tableNumber || '').trim().slice(0, 32);
+      const store = String(body.storeId || '').trim().slice(0, 64);
       return `order:dine:${store || 'store'}:${table || 'table'}:${req.ip ?? 'ip'}`;
     }
     return `order:ip:${req.ip ?? 'unknown'}`;
@@ -268,7 +291,12 @@ router.get('/slots', async (req, res) => {
 /** Live price for the checkout page: offer and points discounts as the order would be saved. */
 router.post('/quote', optionalCustomer, async (req, res) => {
   const input = quoteSchema.parse(req.body);
-  const quote = await quoteOrder({ ...input, customerId: req.customer?.id, settings: await loadSettings() });
+  const quote = await quoteOrder({
+    ...input,
+    items: toQuoteItems(input.items),
+    customerId: req.customer?.id,
+    settings: await loadSettings(),
+  });
   res.setHeader('Cache-Control', 'no-store');
   res.json({
     ...quote.breakdown,
@@ -292,15 +320,13 @@ router.post('/', orderLimiter, optionalCustomer, async (req, res) => {
   let qrTableNumber = '';
   let qrSessionTokenForLock = '';
   if (isDineIn) {
-    const session = verifyQrSessionFromRequest(req, {
+    const session = await verifyQrSessionFromRequest(req, {
       sessionToken: input.qrSessionToken,
       expectedTable: input.tableNumber || null,
       expectedStoreId: input.storeId || null,
     });
     qrTableNumber = session.tableNumber;
-    qrSessionTokenForLock =
-      (input.qrSessionToken || '').trim() ||
-      String(req.headers['x-qr-session'] || '').trim();
+    qrSessionTokenForLock = session.sessionToken;
     // 対象店舗 QR is authoritative — always bind order to the scanned branch + table
     if (session.storeId) input.storeId = session.storeId;
     if (session.tableNumber) input.tableNumber = session.tableNumber;
@@ -379,12 +405,7 @@ router.post('/', orderLimiter, optionalCustomer, async (req, res) => {
   }
 
   // QR set customizations arrive as {name,choice}; price only structured option-groups.
-  const pricingItems = input.items.map((it) => ({
-    itemId: it.itemId,
-    quantity: it.quantity,
-    optionAdjust: it.optionAdjust,
-    options: (it.options || []).filter(isStructuredOption),
-  }));
+  const pricingItems = toQuoteItems(input.items);
 
   const customerId = req.customer?.id;
   let { lines, breakdown, offer, reward } = await quoteOrder({
@@ -394,15 +415,14 @@ router.post('/', orderLimiter, optionalCustomer, async (req, res) => {
     settings,
   });
 
-  // Apply capped QR add-on yen (spice/naan/drink) and keep display choices for kitchen tickets.
+  // Keep display-only free-text choices for kitchen tickets; pricing comes from server-validated options only.
   if (isDineIn) {
     lines = lines.map((line, idx) => {
       const raw = input.items[idx];
-      const adjust = Math.max(0, Math.min(MAX_DINE_IN_OPTION_ADJUST, Number(raw?.optionAdjust) || 0));
       const displayOpts = (raw?.options || [])
         .filter((o): o is { name: string; choice: string } => 'name' in o && 'choice' in o)
         .map((o) => ({ name: o.name, choice: o.choice }));
-      const unitPrice = line.unitPrice + adjust;
+      const unitPrice = line.unitPrice;
       return {
         ...line,
         unitPrice,
@@ -544,11 +564,41 @@ router.post('/', orderLimiter, optionalCustomer, async (req, res) => {
       actor: 'QR_CLIENT',
     });
     if (!lockResult.ok) {
-      // Order was already persisted — keep it for the owner; reject only foreign devices.
-      // (Owner path always returns ok; this guards races from a second device.)
+      // Guard against race conditions: remove the just-created order when table lock fails.
+      await db.pickupOrder.delete({ where: { id: orderId } }).catch(() => undefined);
+      if (customerId && breakdown.pointsUsed > 0) {
+        await changePoints(customerId, breakdown.pointsUsed, 'REFUND', {
+          orderId,
+          orderNumber: number,
+          note: 'Order cancelled due to table lock race',
+        }).catch(() => undefined);
+      }
+      if (reward) {
+        await releaseReward(orderId).catch(() => undefined);
+      }
       throw new AppError(409, lockResult.code, lockResult.message);
     }
   }
+
+  void notifyNewOrderEmails({
+    number,
+    token,
+    fulfillment: input.fulfillment,
+    customerName: input.name,
+    phone: input.phone,
+    email: input.email || null,
+    note: noteWithTable,
+    pickupAt,
+    storeName: resolvedStore?.name ?? null,
+    tableNumber: tableNumber || null,
+    grandTotal: breakdown.grandTotal,
+    items: lines.map((line) => ({
+      nameEn: line.nameEn,
+      nameJa: line.nameJa ?? null,
+      quantity: line.quantity,
+      lineTotal: line.lineTotal,
+    })),
+  }).catch(() => undefined);
 
   res.status(201).json({
     token,
@@ -622,7 +672,7 @@ router.get('/table', async (req, res) => {
     });
   } else if (tableNum) {
     try {
-      verifyQrSessionFromRequest(req, { expectedTable: tableNum });
+      await verifyQrSessionFromRequest(req, { expectedTable: tableNum });
       orders = [];
     } catch {
       throw new AppError(401, 'UNAUTHORIZED', 'Table order history requires order tokens or a valid QR session.');
@@ -908,6 +958,9 @@ router.patch('/:id/status', requireKitchen, async (req, res) => {
       confirmedAt: true,
       number: true,
       total: true,
+      token: true,
+      customerName: true,
+      email: true,
     },
   }) as Record<string, unknown> | null;
 
@@ -918,24 +971,38 @@ router.patch('/:id/status', requireKitchen, async (req, res) => {
 
   // Build the update — each step's timestamp is recorded for kitchen timers.
   const updateData: Record<string, unknown> = { status, updatedAt: new Date() };
-  if (status === 'CONFIRMED') { updateData.confirmedAt = new Date(); updateData.readyAt = null; }
-  else if (status === 'READY') {
+  if (status === 'CONFIRMED') {
+    updateData.confirmedAt = before.status === 'READY' && before.confirmedAt ? before.confirmedAt : new Date();
+    updateData.readyAt = null;
+  } else if (status === 'READY') {
     updateData.readyAt = new Date();
     if (before.status === 'COMPLETED') updateData.completedAt = null;
+  } else if (status === 'COMPLETED') {
+    updateData.completedAt = new Date();
+  } else if (status === 'CANCELLED') {
+    updateData.cancelledAt = new Date();
   }
-  else if (status === 'COMPLETED') updateData.completedAt = new Date();
-  else if (status === 'CANCELLED') updateData.cancelledAt = new Date();
 
-  await db.pickupOrder.update({ where: { id }, data: updateData });
-
-  // Sent back from "ready" to the kitchen: keep the original confirmed time so the prep timer is continuous.
-  if (before.status === 'READY' && status === 'CONFIRMED' && before.confirmedAt) {
-    await db.pickupOrder.update({ where: { id }, data: { confirmedAt: before.confirmedAt } });
+  // Atomic CAS on prior status so concurrent requests cannot double-settle points or stamps.
+  const updated = await db.pickupOrder.updateMany({
+    where: { id, status: before.status },
+    data: updateData,
+  });
+  if (updated.count !== 1) {
+    throw new AppError(409, 'CONFLICT', 'Order status was updated concurrently. Please refresh and try again.');
   }
 
   await settleMemberPoints(before, status);
   const stamp = await settleMemberStamp(before, status);
-  if (status === 'READY' && before.status !== 'COMPLETED') void notifyOrderReady(before);
+  if (status === 'READY' && before.status !== 'COMPLETED') {
+    void notifyOrderReady(before);
+    void notifyOrderReadyEmail({
+      number: Number(before.number) || 0,
+      token: typeof before.token === 'string' ? before.token : null,
+      customerName: typeof before.customerName === 'string' ? before.customerName : null,
+      email: typeof before.email === 'string' ? before.email : null,
+    }).catch(() => undefined);
+  }
 
   await prisma.auditLog.create({
     data: {
@@ -968,7 +1035,24 @@ export async function settleMemberPoints(order: Record<string, unknown>, status:
   }
   const pointsUsed = Number(order.pointsUsed) || 0;
   if (status === 'CANCELLED' && pointsUsed > 0) {
-    await changePoints(customerId, pointsUsed, 'REFUND', { orderId, orderNumber });
+    const alreadyRefunded = await prisma.pointTransaction.findFirst({
+      where: { orderId, type: 'REFUND' },
+      select: { id: true },
+    });
+    if (!alreadyRefunded) {
+      await changePoints(customerId, pointsUsed, 'REFUND', { orderId, orderNumber });
+    }
+  }
+  const pointsEarned = Number(order.pointsEarned) || 0;
+  if (status === 'CANCELLED' && pointsEarned > 0) {
+    const alreadyClawedBack = await prisma.pointTransaction.findFirst({
+      where: { orderId, type: 'ADJUST', note: 'Order cancelled after completion' },
+      select: { id: true },
+    });
+    if (!alreadyClawedBack) {
+      await changePoints(customerId, -pointsEarned, 'ADJUST', { orderId, orderNumber, note: 'Order cancelled after completion' });
+      await db.pickupOrder.update({ where: { id: orderId }, data: { pointsEarned: 0 } });
+    }
   }
   if (status === 'CANCELLED' && order.reward) await releaseReward(orderId);
 }

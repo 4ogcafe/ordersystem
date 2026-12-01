@@ -12,8 +12,8 @@ self.addEventListener('push', event => {
   event.waitUntil(
     self.registration.showNotification(data.title || 'アダルサ', {
       body: data.body || 'ご注文の準備ができました。',
-      icon: '/adarsha-log.webp',
-      badge: '/adarsha-log.webp',
+      icon: '/brand/adarsha-logo.webp',
+      badge: '/brand/adarsha-logo.webp',
       tag: data.tag || 'adarsha-order',
       renotify: true,
       requireInteraction: true,

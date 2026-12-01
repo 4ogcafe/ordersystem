@@ -806,7 +806,9 @@ export async function handleSquareWebhook(req: express.Request, res: express.Res
   const sig = req.headers['x-square-hmacsha256-signature'] as string | undefined;
   const payload = config.square.webhookUrl + body;
   const expected = crypto.createHmac('sha256', sigKey).update(payload).digest('base64');
-  if (!sig || sig !== expected) {
+  const sigBuf = sig ? Buffer.from(sig) : null;
+  const expBuf = Buffer.from(expected);
+  if (!sigBuf || sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
     res.status(403).json({ error: 'Invalid signature' });
     return;
   }
@@ -849,28 +851,33 @@ async function processWebhookEvent(
 
     switch (eventType) {
       case 'payment.completed': {
-        const p = obj?.payment as { id: string } | undefined;
-        if (p?.id) {
+        const parsed = z.object({ id: z.string().min(1).max(200) }).safeParse(obj?.payment);
+        if (parsed.success) {
           await payments().updateMany({
-            where: { squarePaymentId: p.id, status: 'pending' },
+            where: { squarePaymentId: parsed.data.id, status: 'pending' },
             data: { status: 'completed' },
           });
         }
         break;
       }
       case 'payment.failed': {
-        const p = obj?.payment as { id: string; failure_code?: string } | undefined;
-        if (p?.id) {
+        const parsed = z.object({ id: z.string().min(1).max(200), failure_code: z.string().max(100).optional() }).safeParse(obj?.payment);
+        if (parsed.success) {
           await payments().updateMany({
-            where: { squarePaymentId: p.id, status: 'pending' },
-            data: { status: 'failed', failureCode: p.failure_code ?? null },
+            where: { squarePaymentId: parsed.data.id, status: 'pending' },
+            data: { status: 'failed', failureCode: parsed.data.failure_code ?? null },
           });
         }
         break;
       }
       case 'terminal.checkout.updated': {
-        const c = obj?.checkout as { id: string; status: string; payment_ids?: string[] } | undefined;
-        if (c?.id) {
+        const parsed = z.object({
+          id: z.string().min(1).max(200),
+          status: z.string().max(60),
+          payment_ids: z.array(z.string().min(1).max(200)).optional(),
+        }).safeParse(obj?.checkout);
+        if (parsed.success) {
+          const c = parsed.data;
           if (c.status === 'COMPLETED') {
             await payments().updateMany({
               where: { squareCheckoutId: c.id, status: 'pending' },

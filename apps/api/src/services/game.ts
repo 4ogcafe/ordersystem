@@ -1,5 +1,5 @@
+import { Prisma } from '@prisma/client';
 import { prisma } from '../lib/prisma.js';
-import { changePoints } from './points.js';
 
 export interface GamePrize {
   id: string;
@@ -225,114 +225,134 @@ export async function playCustomerGame(customerId: string): Promise<{
     throw new Error('ミニゲームは現在停止中です。');
   }
 
-  const customer = await prisma.customer.findUnique({
-    where: { id: customerId },
-    select: { id: true, points: true, preferences: true },
-  });
-  if (!customer) throw new Error('Customer not found');
-
-  const prefs = (customer.preferences as Record<string, unknown> | null) ?? {};
-  const spendStatus = await calculateCustomerSpendStatus(customerId, config, prefs);
-
-  if (config.requireOrderSpend && spendStatus.availablePlays <= 0) {
-    throw new Error(
-      `ミニゲームの解放条件（${spendStatus.cycleSpendAmount.toLocaleString()}円購入サイクル）に達していません。あと ¥${spendStatus.remainingToNextPlay.toLocaleString()} のご注文で挑戦できます。`
+  // Row-level lock on Customer serializes concurrent plays for the same account.
+  return prisma.$transaction(async (tx) => {
+    const lockedRows = await tx.$queryRawUnsafe<Array<{ id: string; points: number; preferences: unknown }>>(
+      'SELECT id, points, preferences FROM `Customer` WHERE id = ? LIMIT 1 FOR UPDATE',
+      customerId,
     );
-  }
+    const customer = lockedRows[0];
+    if (!customer) throw new Error('Customer not found');
 
-  const lastPlayIso = typeof prefs.lastGamePlayAt === 'string' ? prefs.lastGamePlayAt : null;
-  if (lastPlayIso && config.cooldownHours > 0) {
-    const unlockTime = new Date(lastPlayIso).getTime() + config.cooldownHours * 60 * 60 * 1000;
-    if (Date.now() < unlockTime) {
-      throw new Error(`本日はすでに挑戦済みです。次回は ${new Date(unlockTime).toLocaleTimeString('ja-JP')} 以降に挑戦できます。`);
+    let prefs: Record<string, unknown> = {};
+    if (typeof customer.preferences === 'string') {
+      try {
+        prefs = JSON.parse(customer.preferences) as Record<string, unknown>;
+      } catch {
+        prefs = {};
+      }
+    } else if (customer.preferences && typeof customer.preferences === 'object') {
+      prefs = customer.preferences as Record<string, unknown>;
     }
-  }
 
-  // Pick winning prize according to configured weights
-  const { index, prize } = selectPrizeByWeight(config.prizes);
+    const spendStatus = await calculateCustomerSpendStatus(customerId, config, prefs);
 
-  let pointsAdded = 0;
-  let newPointsBalance = customer.points;
+    if (config.requireOrderSpend && spendStatus.availablePlays <= 0) {
+      throw new Error(
+        `ミニゲームの解放条件（${spendStatus.cycleSpendAmount.toLocaleString()}円購入サイクル）に達していません。あと ¥${spendStatus.remainingToNextPlay.toLocaleString()} のご注文で挑戦できます。`
+      );
+    }
 
-  // Award prize
-  const modeLabel =
-    config.mode === 'LUCKY_WHEEL'
-      ? '🎯 ラッキールーレット'
-      : config.mode === 'SCRATCH_CARD'
-        ? '🎫 スクラッチくじ'
-        : '🎰 ラッキースロット';
+    const lastPlayIso = typeof prefs.lastGamePlayAt === 'string' ? prefs.lastGamePlayAt : null;
+    if (lastPlayIso && config.cooldownHours > 0) {
+      const unlockTime = new Date(lastPlayIso).getTime() + config.cooldownHours * 60 * 60 * 1000;
+      if (Date.now() < unlockTime) {
+        throw new Error(`本日はすでに挑戦済みです。次回は ${new Date(unlockTime).toLocaleTimeString('ja-JP')} 以降に挑戦できます。`);
+      }
+    }
 
-  if (prize.type === 'POINTS' && prize.value > 0) {
-    pointsAdded = prize.value;
-    await changePoints(customerId, prize.value, 'BONUS', {
-      note: `ミニゲーム当選: ${prize.titleJa}（${modeLabel} / ${config.titleJa}）`,
-    });
-    const updated = await prisma.customer.findUnique({ where: { id: customerId }, select: { points: true } });
-    newPointsBalance = updated?.points ?? customer.points + pointsAdded;
-  } else if (prize.type === 'DISCOUNT_COUPON') {
-    await prisma.stampReward.create({
-      data: {
-        customerId,
-        titleJa: `【ミニゲーム特典】${prize.titleJa}`,
-        kind: 'AMOUNT_OFF',
-        amount: prize.value,
-        status: 'AVAILABLE',
-        earnedAt: new Date(),
-        expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000), // 30 days validity
-      },
-    });
-  } else if (prize.type === 'PERK') {
-    await prisma.stampReward.create({
-      data: {
-        customerId,
-        titleJa: `【ミニゲーム特典】${prize.titleJa}`,
-        kind: 'PERK',
-        amount: 0,
-        status: 'AVAILABLE',
-        earnedAt: new Date(),
-        expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
-      },
-    });
-  }
+    const now = new Date();
+    const nextPlayAt = new Date(now.getTime() + config.cooldownHours * 60 * 60 * 1000).toISOString();
+    const newPlaysUsed = spendStatus.gamePlaysUsed + 1;
+    const { index, prize } = selectPrizeByWeight(config.prizes);
 
-  const now = new Date();
-  const nextPlayAt = new Date(now.getTime() + config.cooldownHours * 60 * 60 * 1000).toISOString();
-  const newPlaysUsed = spendStatus.gamePlaysUsed + 1;
+    let pointsAdded = 0;
+    let newPointsBalance = Number(customer.points) || 0;
 
-  // Save lastGamePlayAt and increment gamePlaysUsed in customer preferences
-  await prisma.customer.update({
-    where: { id: customerId },
-    data: {
-      preferences: {
-        ...prefs,
-        gamePlaysUsed: newPlaysUsed,
-        lastGamePlayAt: now.toISOString(),
-        lastGamePrize: {
-          id: prize.id,
-          titleJa: prize.titleJa,
-          type: prize.type,
-          value: prize.value,
-          wonAt: now.toISOString(),
+    const modeLabel =
+      config.mode === 'LUCKY_WHEEL'
+        ? '🎯 ラッキールーレット'
+        : config.mode === 'SCRATCH_CARD'
+          ? '🎫 スクラッチくじ'
+          : '🎰 ラッキースロット';
+
+    if (prize.type === 'POINTS' && prize.value > 0) {
+      pointsAdded = prize.value;
+      const updatedCust = await tx.customer.update({
+        where: { id: customerId },
+        data: { points: { increment: prize.value }, updatedAt: now },
+        select: { points: true },
+      });
+      newPointsBalance = updatedCust.points;
+      await tx.pointTransaction.create({
+        data: {
+          customerId,
+          type: 'BONUS',
+          points: prize.value,
+          balanceAfter: newPointsBalance,
+          note: `ミニゲーム当選: ${prize.titleJa}（${modeLabel} / ${config.titleJa}）`,
         },
+      });
+    } else if (prize.type === 'DISCOUNT_COUPON') {
+      await tx.stampReward.create({
+        data: {
+          customerId,
+          titleJa: `【ミニゲーム特典】${prize.titleJa}`,
+          kind: 'AMOUNT_OFF',
+          amount: prize.value,
+          status: 'AVAILABLE',
+          earnedAt: now,
+          expiresAt: new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000),
+        },
+      });
+    } else if (prize.type === 'PERK') {
+      await tx.stampReward.create({
+        data: {
+          customerId,
+          titleJa: `【ミニゲーム特典】${prize.titleJa}`,
+          kind: 'PERK',
+          amount: 0,
+          status: 'AVAILABLE',
+          earnedAt: now,
+          expiresAt: new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000),
+        },
+      });
+    }
+
+    await tx.customer.update({
+      where: { id: customerId },
+      data: {
+        preferences: {
+          ...prefs,
+          gamePlaysUsed: newPlaysUsed,
+          lastGamePlayAt: now.toISOString(),
+          lastGamePrize: {
+            id: prize.id,
+            titleJa: prize.titleJa,
+            type: prize.type,
+            value: prize.value,
+            wonAt: now.toISOString(),
+          },
+        } as Prisma.InputJsonValue,
       },
-    },
+    });
+
+    const updatedSpendStatus: CustomerSpendStatus = {
+      ...spendStatus,
+      gamePlaysUsed: newPlaysUsed,
+      availablePlays: Math.max(0, spendStatus.totalPlaysEarned - newPlaysUsed),
+    };
+
+    return {
+      prizeIndex: index,
+      prize,
+      pointsAdded,
+      newPointsBalance,
+      nextPlayAt,
+      availablePlays: updatedSpendStatus.availablePlays,
+      spendStatus: updatedSpendStatus,
+    };
   });
-
-  const updatedSpendStatus: CustomerSpendStatus = {
-    ...spendStatus,
-    gamePlaysUsed: newPlaysUsed,
-    availablePlays: Math.max(0, spendStatus.totalPlaysEarned - newPlaysUsed),
-  };
-
-  return {
-    prizeIndex: index,
-    prize,
-    pointsAdded,
-    newPointsBalance,
-    nextPlayAt,
-    availablePlays: updatedSpendStatus.availablePlays,
-    spendStatus: updatedSpendStatus,
-  };
 }
 
 /** Weighted random selection */

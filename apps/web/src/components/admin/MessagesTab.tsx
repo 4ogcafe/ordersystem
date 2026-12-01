@@ -247,6 +247,12 @@ export default function MessagesTab() {
     });
   };
 
+  const csvCell = (value: unknown): string => {
+    const raw = String(value ?? '');
+    const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+    return `"${safe.replace(/"/g, '""')}"`;
+  };
+
   // Export newsletter CSV
   const exportNewsletterCsv = () => {
     if (newsletters.length === 0) {
@@ -255,9 +261,9 @@ export default function MessagesTab() {
     }
     const header = ['登録日時', 'メールアドレス', 'ステータス'];
     const rows = newsletters.map(m => [
-      `"${formatSubmittedAt(m.createdAt)}"`,
-      `"${m.email}"`,
-      `"${m.isRead ? '確認済み' : '新規'}"`,
+      csvCell(formatSubmittedAt(m.createdAt)),
+      csvCell(m.email),
+      csvCell(m.isRead ? '確認済み' : '新規'),
     ]);
     const csvContent = '\uFEFF' + [header.join(','), ...rows.map(r => r.join(','))].join('\n');
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
@@ -283,15 +289,15 @@ export default function MessagesTab() {
       const dt = formatReservationDateTime(m.date);
       const storeName = extractReservationStore(m.message) || '未指定';
       return [
-        `"${storeName}"`,
-        `"${dt.full}"`,
-        `"${m.guests ? `${m.guests}名` : ''}"`,
-        `"${m.name}"`,
-        `"${m.phone || ''}"`,
-        `"${m.email}"`,
-        `"${(m.message || '').replace(/"/g, '""')}"`,
-        `"${formatSubmittedAt(m.createdAt)}"`,
-        `"${m.isRead ? '確認済み' : '未確認'}"`,
+        csvCell(storeName),
+        csvCell(dt.full),
+        csvCell(m.guests ? `${m.guests}名` : ''),
+        csvCell(m.name),
+        csvCell(m.phone || ''),
+        csvCell(m.email),
+        csvCell(m.message || ''),
+        csvCell(formatSubmittedAt(m.createdAt)),
+        csvCell(m.isRead ? '確認済み' : '未確認'),
       ];
     });
     const csvContent = '\uFEFF' + [header.join(','), ...rows.map(r => r.join(','))].join('\n');

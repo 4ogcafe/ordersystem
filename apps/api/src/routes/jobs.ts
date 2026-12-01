@@ -39,8 +39,8 @@ const jobSchema = z.object({
 });
 
 const applicationSchema = z.object({
-  jobId: z.string().optional(),
-  jobTitle: z.string().trim().optional(),
+  jobId: z.string().trim().max(100).optional(),
+  jobTitle: z.string().trim().max(200).optional(),
   name: z.string().trim().min(1, 'お名前を入力してください').max(100),
   nameKana: z.string().trim().max(100).optional(),
   email: z.string().trim().email('有効なメールアドレスを入力してください').max(150),
@@ -72,10 +72,9 @@ router.post('/apply', applyRateLimit, async (req, res) => {
     });
   } catch (err) {
     if (err instanceof z.ZodError) {
-      throw new AppError(400, 'VALIDATION_ERROR', err.errors[0]?.message || '入力内容をご確認ください');
+      throw new AppError(400, 'VALIDATION_ERROR', err.issues[0]?.message || '入力内容をご確認ください');
     }
-    const message = err instanceof Error ? err.message : '応募処理に失敗しました。';
-    throw new AppError(400, 'APPLICATION_ERROR', message);
+    throw new AppError(400, 'APPLICATION_ERROR', '応募処理に失敗しました。');
   }
 });
 
@@ -93,7 +92,7 @@ router.post('/admin', requireAdmin, async (req, res) => {
     res.status(201).json(created);
   } catch (err) {
     if (err instanceof z.ZodError) {
-      throw new AppError(400, 'VALIDATION_ERROR', err.errors[0]?.message || '入力内容をご確認ください');
+      throw new AppError(400, 'VALIDATION_ERROR', err.issues[0]?.message || '入力内容をご確認ください');
     }
     throw err;
   }
@@ -103,11 +102,11 @@ router.post('/admin', requireAdmin, async (req, res) => {
 router.put('/admin/:id', requireAdmin, async (req, res) => {
   try {
     const parsed = jobSchema.partial().parse(req.body);
-    const updated = await updateJob(req.params.id, parsed);
+    const updated = await updateJob(String(req.params.id), parsed);
     res.json(updated);
   } catch (err) {
     if (err instanceof z.ZodError) {
-      throw new AppError(400, 'VALIDATION_ERROR', err.errors[0]?.message || '入力内容をご確認ください');
+      throw new AppError(400, 'VALIDATION_ERROR', err.issues[0]?.message || '入力内容をご確認ください');
     }
     throw err;
   }
@@ -115,7 +114,7 @@ router.put('/admin/:id', requireAdmin, async (req, res) => {
 
 // Admin: Delete job posting
 router.delete('/admin/:id', requireAdmin, async (req, res) => {
-  await deleteJob(req.params.id);
+  await deleteJob(String(req.params.id));
   res.json({ success: true });
 });
 
@@ -131,13 +130,13 @@ router.patch('/admin/applications/:id/status', requireAdmin, async (req, res) =>
     status: z.enum(['NEW', 'REVIEWING', 'CONTACTED', 'HIRED', 'REJECTED']),
   });
   const { status } = statusSchema.parse(req.body);
-  const updated = await updateApplicationStatus(req.params.id, status as JobApplication['status']);
+  const updated = await updateApplicationStatus(String(req.params.id), status as JobApplication['status']);
   res.json(updated);
 });
 
 // Admin: Delete application
 router.delete('/admin/applications/:id', requireAdmin, async (req, res) => {
-  await deleteApplication(req.params.id);
+  await deleteApplication(String(req.params.id));
   res.json({ success: true });
 });
 

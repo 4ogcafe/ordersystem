@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { toast } from 'react-hot-toast';
-import { MapPin, Clock, Phone, ChevronUp } from 'lucide-react';
+import { MapPin, Clock, Phone, ChevronUp, Mail, Check, ArrowRight } from 'lucide-react';
 import { apiFetch, assetUrl, errorMessage, getPublic } from '../lib/api';
 import OfferSticker from '../components/MemberOffers';
 import GoogleReviews from '../components/GoogleReviews';
@@ -796,46 +796,91 @@ export default function Home() {
       <GoogleReviews fallbackLink={settings.storeReviewLink || settings.googleMapsLink || 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(settings.name || 'Adarsha Indian Cuisine')} />
       
       {/* Subscription Section */}
-      <div className="section" style={{ position: 'relative', padding: '100px 20px', backgroundColor: 'var(--dark-bark)', color: 'white', overflow: 'hidden' }}>
-        <div style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', opacity: 0.15, backgroundImage: assetUrl(settings.newsletterBgImage) ? `url(${assetUrl(settings.newsletterBgImage)})` : 'none', backgroundSize: 'cover', backgroundPosition: 'center', zIndex: 0 }}></div>
-        <div style={{ position: 'relative', zIndex: 1, maxWidth: '800px', margin: '0 auto', textAlign: 'center' }}>
-          <h2 style={{ fontSize: '2.5rem', fontFamily: 'var(--font-display)', marginBottom: '16px', letterSpacing: '2px' }}>{settings.newsletterTitleJa || 'ニュースレターに登録'}</h2>
-          <p style={{ fontSize: '1.1rem', color: 'rgba(255,255,255,0.8)', marginBottom: '40px', lineHeight: '1.6', whiteSpace: 'pre-line' }}>{settings.newsletterSubJa || <>最新のメニュー、シークレットレシピ、そして限定のお得な情報を<br/>あなたのメールボックスへ直接お届けします。</>}</p>
-          
-          <form style={{ display: 'flex', gap: '10px', maxWidth: '500px', margin: '0 auto', flexWrap: 'wrap', justifyContent: 'center' }} onSubmit={handleNewsletterSubmit}>
-            <input 
-              type="email" 
-              aria-label="メールアドレス" 
-              value={newsletterEmail} 
-              onChange={(e) => setNewsletterEmail(e.target.value)} 
-              placeholder="メールアドレスを入力" 
-              required 
-              disabled={submittingNewsletter}
-              style={{ flex: '1', minWidth: '250px', padding: '16px 24px', borderRadius: '50px', border: 'none', fontSize: '1rem', outline: 'none' }} 
-            />
-            <button 
-              type="submit" 
-              disabled={submittingNewsletter}
-              style={{ 
-                backgroundColor: 'var(--spice)', 
-                color: 'white', 
-                border: 'none', 
-                padding: '16px 36px', 
-                borderRadius: '50px', 
-                fontWeight: 'bold', 
-                fontSize: '1rem', 
-                cursor: submittingNewsletter ? 'not-allowed' : 'pointer', 
-                opacity: submittingNewsletter ? 0.7 : 1,
-                transition: 'all 0.3s', 
-                whiteSpace: 'nowrap', 
-                boxShadow: '0 4px 15px rgba(181, 69, 27, 0.4)' 
-              }}
-            >
-              {submittingNewsletter ? '登録中…' : '登録する'}
-            </button>
-          </form>
+      <section className="newsletter-section" aria-labelledby="newsletter-heading">
+        <div className="newsletter-card">
+          <div className="newsletter-story">
+            {assetUrl(settings.newsletterBgImage) && (
+              <div
+                className="newsletter-story-bg"
+                aria-hidden="true"
+                style={{ backgroundImage: `url(${assetUrl(settings.newsletterBgImage)})` }}
+              />
+            )}
+            <div className="newsletter-story-inner">
+              <span className="newsletter-badge">
+                <Mail size={14} aria-hidden="true" />
+                <span>SPICE CLUB &amp; NEWS</span>
+              </span>
+              <h2 id="newsletter-heading" className="newsletter-title">
+                {settings.newsletterTitleJa || 'ニュースレターに登録'}
+              </h2>
+              <p className="newsletter-sub">
+                {settings.newsletterSubJa || (
+                  <>
+                    最新のメニュー、シークレットレシピ、そして限定のお得な情報を
+                    <br />
+                    あなたのメールボックスへ直接お届けします。
+                  </>
+                )}
+              </p>
+              <ul className="newsletter-perks" aria-label="登録特典">
+                <li>
+                  <Check size={14} aria-hidden="true" />
+                  <span>季節限定メニューのご案内</span>
+                </li>
+                <li>
+                  <Check size={14} aria-hidden="true" />
+                  <span>読者限定スペシャル特典</span>
+                </li>
+                <li>
+                  <Check size={14} aria-hidden="true" />
+                  <span>シェフのスパイス便り</span>
+                </li>
+              </ul>
+            </div>
+          </div>
+
+          <div className="newsletter-form-panel">
+            <div className="newsletter-form-header">
+              <span className="newsletter-form-eyebrow">FREE SUBSCRIPTION</span>
+              <p className="newsletter-form-lead">
+                最新のお知らせや限定クーポンをいち早く受け取りませんか？
+              </p>
+            </div>
+
+            <form className="newsletter-form" onSubmit={handleNewsletterSubmit}>
+              <label htmlFor="newsletter-email" className="newsletter-label">
+                メールアドレス
+              </label>
+              <div className="newsletter-input-group">
+                <input
+                  id="newsletter-email"
+                  type="email"
+                  autoComplete="email"
+                  inputMode="email"
+                  value={newsletterEmail}
+                  onChange={(e) => setNewsletterEmail(e.target.value)}
+                  placeholder="name@example.com"
+                  required
+                  disabled={submittingNewsletter}
+                  className="newsletter-input"
+                />
+                <button
+                  type="submit"
+                  disabled={submittingNewsletter}
+                  className="newsletter-submit"
+                >
+                  <span>{submittingNewsletter ? '登録中…' : '登録する'}</span>
+                  {!submittingNewsletter && <ArrowRight size={16} aria-hidden="true" />}
+                </button>
+              </div>
+              <p className="newsletter-note">
+                ご登録は無料です。いつでも配信を停止できます。
+              </p>
+            </form>
+          </div>
         </div>
-      </div>
+      </section>
 
       {/* ── SCROLL TO TOP FLOATING BUTTON (Bottom to Top) ── */}
       <button

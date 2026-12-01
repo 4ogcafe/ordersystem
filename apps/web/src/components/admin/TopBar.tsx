@@ -8,8 +8,8 @@ import { formatOrderNumber, yen } from '../../lib/format';
 export interface TabIntent {
   action: 'add-item' | 'new-offer' | 'add-user' | 'stamp' | 'search' | 'section';
   value?: string;
-  /** Sub-section for combined admin pages (Staff & Members / Messages & LINE). */
-  section?: 'staff' | 'members' | 'messages' | 'line';
+  /** Sub-section for combined admin pages (Staff & Members / Messages & LINE / Stamps & Loyalty). */
+  section?: 'staff' | 'members' | 'messages' | 'line' | 'offers';
   nonce: number;
 }
 export type Navigate = (tab: string, intent?: Omit<TabIntent, 'nonce'>) => void;

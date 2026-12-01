@@ -5,6 +5,7 @@ import { prisma } from '../lib/prisma.js';
 import { idParam, optionalNumber, optionalText } from '../lib/schemas.js';
 import { requireAdmin } from '../middleware/auth.js';
 import { rateLimit } from '../middleware/rateLimit.js';
+import { notifyContactSubmission } from '../services/mailer.js';
 
 const router = express.Router();
 
@@ -22,6 +23,7 @@ const messageSchema = z.object({
     z.coerce.date().optional(),
   ),
   guests: optionalNumber(z.number().int().min(1).max(100)),
+  isNewsletter: z.boolean().optional(),
   website: z.string().optional(),
 });
 
@@ -44,10 +46,47 @@ router.post('/', contactLimiter, async (req, res) => {
     return;
   }
 
+  const normalizedEmail = input.email.trim().toLowerCase();
+  const isNewsletter =
+    Boolean(input.isNewsletter) ||
+    /newsletter|ニュースレター|メルマガ/i.test(`${input.name} ${input.message}`);
+
+  if (isNewsletter) {
+    const existing = await prisma.contactMessage.findFirst({
+      where: {
+        email: normalizedEmail,
+        OR: [
+          { name: { contains: 'newsletter' } },
+          { message: { contains: 'newsletter' } },
+          { name: { contains: 'ニュースレター' } },
+          { message: { contains: 'ニュースレター' } },
+          { message: { contains: 'メルマガ' } },
+        ],
+      },
+      select: { id: true },
+    }).catch(() => null);
+    if (existing) {
+      await prisma.contactMessage.update({
+        where: { id: existing.id },
+        data: { isRead: false, createdAt: new Date() },
+      }).catch(() => undefined);
+      res.status(200).json({
+        success: true,
+        alreadySubscribed: true,
+        message: '既にニュースレターにご登録いただいております。',
+      });
+      return;
+    }
+    await prisma.customer.updateMany({
+      where: { email: normalizedEmail },
+      data: { newsletterOptIn: true, newsletterOptInAt: new Date() },
+    }).catch(() => undefined);
+  }
+
   const message = await prisma.contactMessage.create({
     data: {
       name: input.name,
-      email: input.email,
+      email: normalizedEmail,
       phone: input.phone ?? '',
       type: input.type as 'GENERAL' | 'RESERVATION' | 'CATERING' | 'FEEDBACK',
       message: input.message,
@@ -57,6 +96,18 @@ router.post('/', contactLimiter, async (req, res) => {
       ip: req.ip ?? null,
     },
   });
+  void notifyContactSubmission(
+    {
+      name: input.name,
+      email: normalizedEmail,
+      phone: input.phone ?? '',
+      type: input.type,
+      message: input.message,
+      date: input.date ?? null,
+      guests: input.guests ?? null,
+    },
+    isNewsletter,
+  ).catch(() => undefined);
   res.status(201).json({ success: true, id: message.id });
 });
 

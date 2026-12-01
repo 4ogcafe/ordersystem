@@ -6,6 +6,7 @@ import { MAX_STAMPS_PER_CARD, MIN_STAMPS_PER_CARD, STAMP_REWARD_KINDS, withStamp
 import { definedOnly, googleMapEmbedUrl, httpsUrl, imageUrl, optionalText } from '../lib/schemas.js';
 import { prisma } from '../lib/prisma.js';
 import { readSession, requireAdmin } from '../middleware/auth.js';
+import { getPublicSmtpView, saveSmtpConfig, sendSmtpTestEmail } from '../services/mailer.js';
 
 const router = express.Router();
 
@@ -277,6 +278,66 @@ const EXT_KEYS = [
   'maintenanceMessageJa',
   'maintenanceMessageEn',
 ] as const;
+
+const smtpEventsSchema = z
+  .object({
+    verification: z.boolean().optional(),
+    newOrderRestaurant: z.boolean().optional(),
+    newOrderCustomer: z.boolean().optional(),
+    orderReadyCustomer: z.boolean().optional(),
+    contactAlert: z.boolean().optional(),
+    contactAutoReply: z.boolean().optional(),
+    newsletterAlert: z.boolean().optional(),
+    newsletterWelcome: z.boolean().optional(),
+  })
+  .optional();
+
+const smtpSchema = z.object({
+  enabled: z.boolean().optional(),
+  host: z
+    .string()
+    .trim()
+    .min(1)
+    .max(255)
+    .refine((v) => !/[\r\n\s]/.test(v), 'Invalid SMTP host')
+    .optional(),
+  port: z.number().int().min(1).max(65535).optional(),
+  encryption: z.enum(['smtps', 'starttls', 'none']).optional(),
+  username: z.string().trim().max(254).optional(),
+  password: z.string().max(500).optional(),
+  clearPassword: z.boolean().optional(),
+  fromAddress: z.union([z.literal(''), z.email().max(254)]).optional(),
+  fromName: z.string().trim().max(120).optional(),
+  replyTo: z.union([z.literal(''), z.email().max(254)]).optional(),
+  notifyEmail: z.union([z.literal(''), z.email().max(254)]).optional(),
+  events: smtpEventsSchema,
+});
+
+const smtpTestSchema = smtpSchema.extend({
+  to: z.union([z.literal(''), z.email().max(254)]).optional(),
+});
+
+router.get('/smtp', requireAdmin, async (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(await getPublicSmtpView());
+});
+
+router.put('/smtp', requireAdmin, async (req, res) => {
+  const input = smtpSchema.parse(req.body);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(await saveSmtpConfig(input));
+});
+
+router.post('/smtp/test', requireAdmin, async (req, res) => {
+  const input = smtpTestSchema.parse(req.body);
+  const result = await sendSmtpTestEmail(input, req.user?.email ?? '');
+  res.setHeader('Cache-Control', 'no-store');
+  if (!result.ok) {
+    res.status(400).json({ ok: false, error: { code: 'SMTP_TEST_FAILED', message: result.message } });
+    return;
+  }
+  res.json(result);
+});
 
 router.get('/', async (req, res) => {
   const settings = await prisma.settings.findFirst();

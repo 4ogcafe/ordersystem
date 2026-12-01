@@ -1646,7 +1646,7 @@ export default function CashCounterTab({ user }: { user?: any }) {
                   <button
                     type="button"
                     disabled={settling}
-                    onClick={handleSettleOrder}
+                    onClick={() => void handleSettleOrder()}
                     style={{
                       width: '100%',
                       padding: '12px',

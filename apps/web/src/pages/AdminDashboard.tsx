@@ -21,6 +21,7 @@ import CareersTab from '../components/admin/CareersTab';
 import BlogPostsTab from '../components/admin/BlogPostsTab';
 import StoreLocationsManager from '../components/admin/StoreLocationsManager';
 import PaymentDevicesTab from '../components/admin/PaymentDevicesTab';
+import SmtpSettings from '../components/admin/SmtpSettings';
 import { initScannerListener, getScannerConfig, type ScanEventDetail } from '../lib/scanner';
 import { 
   LayoutDashboard, 
@@ -76,8 +77,8 @@ export default function AdminDashboard() {
     apiFetch('/api/v1/auth/me')
       .then(res => (res.ok ? res.json() : Promise.reject(new Error('Not logged in'))))
       .then(data => {
-        if (data.token) {
-          setStaffSession(data.token, data.user, false);
+        if (data?.user) {
+          setStaffSession(null, data.user, false);
         }
         // Kitchen accounts have no admin access; their screen is the kitchen display.
         if (data.user?.role === 'KITCHEN') navigate('/kitchen', { replace: true });
@@ -566,6 +567,9 @@ function SettingsTab() {
           </form>
         </div>
       </div>
+
+      {/* SMTP Mail Notifications */}
+      <SmtpSettings />
 
       {/* NETUM NT-EM61 / Hardware QR Scanner Settings */}
       <ScannerSettings />

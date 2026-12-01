@@ -1,5 +1,18 @@
-# Disable directory browsing completely
-Options -Indexes
+# Disable directory browsing safely
+<IfModule mod_autoindex.c>
+  Options -Indexes
+</IfModule>
+
+# Block the credential file even when rewrite rules are skipped.
+<Files "config.php">
+  <IfModule mod_authz_core.c>
+    Require all denied
+  </IfModule>
+  <IfModule !mod_authz_core.c>
+    Order allow,deny
+    Deny from all
+  </IfModule>
+</Files>
 
 DirectoryIndex index.html index.php
 
@@ -15,49 +28,61 @@ DirectoryIndex index.html index.php
 
 <IfModule mod_rewrite.c>
   RewriteEngine On
+  RewriteBase /
+
+  # Pass Authorization header to PHP in Apache / LiteSpeed FastCGI
+  RewriteCond %{HTTP:Authorization} .+
+  RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
 
   # ----------------------------------------------------------------------
-  # A. BLOCK KNOWN AI BOTS & SCRAPERS AT SERVER LEVEL (HTTP 403)
+  # Block environment variables, secrets, keys & internal configs (HTTP 403)
   # ----------------------------------------------------------------------
-  RewriteCond %{HTTP_USER_AGENT} (GPTBot|ChatGPT-User|OAI-SearchBot|ClaudeBot|Claude-Web|anthropic-ai|Google-Extended|PerplexityBot|Applebot-Extended|Bytespider|CCBot|Diffbot|FacebookBot|Meta-ExternalAgent|cohere-ai|Amazonbot|ImagesiftBot|Omgilibot|YouBot) [NC]
-  RewriteRule ^ - [F,L]
-
-  # ----------------------------------------------------------------------
-  # B. BLOCK SENSITIVE FILES, CONFIGS, KEYS, DBs, AND BACKUPS (HTTP 403)
-  # ----------------------------------------------------------------------
-  # Block hidden files (except .well-known)
-  RewriteCond %{REQUEST_URI} !/\.well-known/ [NC]
-  RewriteRule (^\.|\/\.) - [F,L]
-
-  # Block environment variables, secrets, keys & configs
-  RewriteRule (^|/)(\.env.*|.*config.*\.php|kalpana-config\.php|adarsha-config\.php|config\.php)$ - [F,L]
-
-  # Block database files & sql dumps
-  RewriteRule \.(sql|sqlite|sqlite3|db|dump)$ - [F,L]
-
-  # Block backup & temp files
-  RewriteRule \.(bak|backup|old|save|swp|tmp|temp)$ - [F,L]
-
-  # Block source & build configs
-  RewriteRule (^|/)(package.*\.json|pnpm-lock\.yaml|composer\..*|tsconfig.*\.json|\.git.*)$ - [F,L]
-
-  # Block documentation & logs
-  RewriteRule \.(md|log|ini|yml|yaml)$ - [F,L]
+  RewriteRule (^|/)(\.env.*|kalpana-config\.php|adarsha-config\.php|config\.php)$ - [F,L]
+  RewriteRule ^api/config\.php$ - [F,L]
+  RewriteRule ^(apps|packages|docs|e2e|scripts|node_modules|\.pnpm-store|\.agents|\.vscode|CLAUDE.*)(/.*)?$ - [F,L]
+  RewriteRule (^|/)(package.*\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|docker-compose.*|composer\..*|tsconfig.*\.json|PROMPT-ANTIGRAVITY\.md|README\.md|testFilter\.js|\.git.*)$ - [F,L]
+  RewriteRule \.(sql|sqlite|sqlite3|db|dump|bak|backup|old|save|swp|tmp|temp|log|md)$ - [F,L]
 
   # ----------------------------------------------------------------------
-  # C. SERVE EXISTING STATIC ASSETS & FILES DIRECTLY
+  # SERVE EXISTING STATIC ASSETS & FILES DIRECTLY
   # ----------------------------------------------------------------------
-  RewriteCond %{REQUEST_FILENAME} -f [OR]
+  RewriteCond %{REQUEST_FILENAME} -f
+  RewriteRule ^ - [L]
+
+  # If directory has an index file, serve it directly
   RewriteCond %{REQUEST_FILENAME} -d
+  RewriteCond %{REQUEST_FILENAME}/index.html -f [OR]
+  RewriteCond %{REQUEST_FILENAME}/index.php -f
   RewriteRule ^ - [L]
 
   # ----------------------------------------------------------------------
-  # D. ROUTE API REQUESTS TO SECURE PHP API GATEWAY
+  # ROUTE API REQUESTS TO SECURE PHP API GATEWAY
   # ----------------------------------------------------------------------
   RewriteRule ^api(/.*)?$ api/index.php [QSA,L]
 
+  # Each host keeps its own /uploads (adarsha.jp ≠ order.adarsha.jp). No cross-domain media.
+  # Prefer DOCUMENT_ROOT/uploads; legacy sibling ../uploads is read-only fallback during migration.
+  RewriteCond %{REQUEST_URI} ^/uploads/(.+)$
+  RewriteCond %{DOCUMENT_ROOT}/uploads/%1 -f
+  RewriteRule ^uploads/(.+)$ uploads/$1 [L]
+
+  RewriteCond %{REQUEST_URI} ^/uploads/(.+)$
+  RewriteCond %{DOCUMENT_ROOT}/uploads/%1 !-f
+  RewriteCond %{DOCUMENT_ROOT}/../uploads/%1 -f
+  RewriteRule ^uploads/(.+)$ ../uploads/$1 [L]
+
+  # Legacy root brand logo URLs → /uploads/ (keeps old bookmarks / cached HTML working)
+  RewriteCond %{REQUEST_URI} ^/(adarsha-log\.webp|site-logo-01\.webp|logo-white-01\.png\.webp|new-logo\.webp|web-logo-01-01\.png\.webp)$ [NC]
+  RewriteCond %{DOCUMENT_ROOT}/uploads/%1 -f
+  RewriteRule ^(adarsha-log\.webp|site-logo-01\.webp|logo-white-01\.png\.webp|new-logo\.webp|web-logo-01-01\.png\.webp)$ uploads/$1 [L]
+
+  RewriteCond %{REQUEST_URI} ^/(adarsha-log\.webp|site-logo-01\.webp|logo-white-01\.png\.webp|new-logo\.webp|web-logo-01-01\.png\.webp)$ [NC]
+  RewriteCond %{DOCUMENT_ROOT}/uploads/%1 !-f
+  RewriteCond %{DOCUMENT_ROOT}/../uploads/%1 -f
+  RewriteRule ^(adarsha-log\.webp|site-logo-01\.webp|logo-white-01\.png\.webp|new-logo\.webp|web-logo-01-01\.png\.webp)$ ../uploads/$1 [L]
+
   # ----------------------------------------------------------------------
-  # E. 404 FOR MISSING ASSETS (PREVENT HTML RETURNED AS IMAGE/CSS)
+  # 404 FOR MISSING STATIC ASSETS (PREVENT HTML RETURNED AS IMAGE/CSS)
   # ----------------------------------------------------------------------
   RewriteCond %{REQUEST_URI} ^/(assets|uploads)/ [OR]
   RewriteCond %{REQUEST_URI} \.(jpg|jpeg|png|gif|webp|svg|ico|css|js|woff2)$ [NC]
@@ -65,30 +90,50 @@ DirectoryIndex index.html index.php
   RewriteRule ^ - [R=404,L]
 
   # ----------------------------------------------------------------------
-  # F. FRONTEND SPA FALLBACK
+  # FRONTEND SPA FALLBACK
   # ----------------------------------------------------------------------
   RewriteRule ^ index.html [L]
 </IfModule>
 
-# Security Headers & Bot Privacy Directives
+# Security Headers & Anti-Caching for Dynamic Endpoints
 <IfModule mod_headers.c>
   Header set X-Content-Type-Options "nosniff"
   Header set X-Frame-Options "SAMEORIGIN"
   Header set X-XSS-Protection "1; mode=block"
   Header set Referrer-Policy "strict-origin-when-cross-origin"
-  Header set X-Robots-Tag "noarchive, noimageindex"
+  Header set Permissions-Policy "geolocation=(self), camera=(self), microphone=(), payment=(self)"
+  Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains" env=HTTPS
+  Header set X-Robots-Tag "noarchive"
+
+  # Strictly prevent caching of API requests and dynamic scripts
+  <FilesMatch "\.php$">
+    Header always set Cache-Control "no-store, no-cache, must-revalidate, max-age=0"
+    Header always set Pragma "no-cache"
+    Header always set Expires "Thu, 01 Jan 1970 00:00:00 GMT"
+  </FilesMatch>
+
+  # Strictly prevent caching of HTML shells (index.html) so SPA updates load immediately
+  <FilesMatch "\.(html|htm)$">
+    Header always set Cache-Control "no-store, no-cache, must-revalidate, max-age=0"
+    Header always set Pragma "no-cache"
+    Header always set Expires "Thu, 01 Jan 1970 00:00:00 GMT"
+  </FilesMatch>
+  SetEnvIf Request_URI "^/api" IS_API
+  Header always set Cache-Control "no-store, no-cache, must-revalidate, max-age=0" env=IS_API
+  Header always set Pragma "no-cache" env=IS_API
+  Header always set Expires "Thu, 01 Jan 1970 00:00:00 GMT" env=IS_API
 </IfModule>
 
 # Caching & Core Web Vitals Optimization
 <IfModule mod_expires.c>
   ExpiresActive On
-  ExpiresDefault "access plus 1 month"
+  ExpiresDefault "access plus 0 seconds"
   ExpiresByType text/html "access plus 0 seconds"
+  ExpiresByType application/json "access plus 0 seconds"
   ExpiresByType text/css "access plus 1 year"
   ExpiresByType application/javascript "access plus 1 year"
   ExpiresByType image/webp "access plus 1 year"
   ExpiresByType image/png "access plus 1 year"
   ExpiresByType image/jpeg "access plus 1 year"
   ExpiresByType image/svg+xml "access plus 1 year"
-  ExpiresByType font/woff2 "access plus 1 year"
 </IfModule>

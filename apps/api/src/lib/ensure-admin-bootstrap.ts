@@ -6,18 +6,27 @@ import { prisma } from './prisma.js';
 /**
  * Ensures a working staff ADMIN exists.
  *
- * - Development: always keeps admin@example.com / admin121 (or DEV_ADMIN_* overrides)
- * - Production: only when ADMIN_BOOTSTRAP_PASSWORD is set (opt-in recovery after
- *   default-password lockout). Remove the env var after you can sign in.
+ * - Development: only creates/resets an admin when DEV_ADMIN_PASSWORD or
+ *   ADMIN_BOOTSTRAP_PASSWORD is explicitly set.
+ * - Production: only when BOTH ADMIN_BOOTSTRAP_PASSWORD and
+ *   ADMIN_BOOTSTRAP_ENABLED=true are set (explicit, temporary recovery mode).
+ *   Remove these env vars after you can sign in.
  */
 export async function ensureAdminBootstrap(): Promise<void> {
   const bootstrapPassword = (process.env.ADMIN_BOOTSTRAP_PASSWORD || '').trim();
+  const bootstrapEnabled = /^(1|true|yes|on)$/i.test((process.env.ADMIN_BOOTSTRAP_ENABLED || '').trim());
+  const devPassword = (process.env.DEV_ADMIN_PASSWORD || '').trim();
   const isDev = !config.isProduction;
 
-  if (!isDev && !bootstrapPassword) return;
+  if (!isDev && (!bootstrapPassword || !bootstrapEnabled)) return;
+  if (isDev && !bootstrapPassword && !devPassword) return;
   if (bootstrapPassword && bootstrapPassword.length < 8) {
     logger.warn('ADMIN_BOOTSTRAP_PASSWORD ignored (must be at least 8 characters)');
-    if (!isDev) return;
+    return;
+  }
+  if (!bootstrapPassword && devPassword && devPassword.length < 8) {
+    logger.warn('DEV_ADMIN_PASSWORD ignored (must be at least 8 characters)');
+    return;
   }
 
   const email = (
@@ -30,12 +39,19 @@ export async function ensureAdminBootstrap(): Promise<void> {
 
   const password =
     bootstrapPassword ||
-    process.env.DEV_ADMIN_PASSWORD ||
-    (isDev ? 'admin121' : '');
+    devPassword;
 
   if (!email || !password) return;
 
   try {
+    if (!isDev) {
+      const activeAdmins = await prisma.user.count({
+        where: { role: 'ADMIN', isActive: true },
+      });
+      // Production bootstrap is recovery-only: never reset passwords once an active admin exists.
+      if (activeAdmins > 0) return;
+    }
+
     const existing = await prisma.user.findFirst({
       where: { email },
       select: { id: true, passwordHash: true, isActive: true, role: true },

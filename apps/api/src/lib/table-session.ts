@@ -67,17 +67,22 @@ export async function ensureTableSessionSchema(): Promise<void> {
   `);
 }
 
-async function logEvent(params: {
-  sessionId: string;
-  storeId: string;
-  tableNumber: string;
-  fromStatus: string | null;
-  toStatus: string;
-  actor: string;
-  meta?: Record<string, unknown>;
-}): Promise<void> {
+type DbExecutor = Pick<typeof prisma, '$executeRawUnsafe' | '$queryRawUnsafe'>;
+
+async function logEvent(
+  params: {
+    sessionId: string;
+    storeId: string;
+    tableNumber: string;
+    fromStatus: string | null;
+    toStatus: string;
+    actor: string;
+    meta?: Record<string, unknown>;
+  },
+  db: DbExecutor = prisma,
+): Promise<void> {
   const id = `tse_${crypto.randomBytes(10).toString('hex')}`;
-  await prisma.$executeRawUnsafe(
+  await db.$executeRawUnsafe(
     `INSERT INTO TableSessionEvent
       (id, sessionId, storeId, tableNumber, fromStatus, toStatus, actor, metaJson, createdAt)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW(3))`,
@@ -97,27 +102,30 @@ export async function getOrCreateTableSession(
   tableNumber: string,
 ): Promise<TableSessionRow> {
   await ensureTableSessionSchema();
+  const id = `ts_${crypto.randomBytes(10).toString('hex')}`;
+  await prisma.$executeRawUnsafe(
+    `INSERT INTO TableSession
+      (id, storeId, tableNumber, status, createdAt, updatedAt)
+     VALUES (?, ?, ?, 'AVAILABLE', NOW(3), NOW(3))
+     ON DUPLICATE KEY UPDATE updatedAt = updatedAt`,
+    id,
+    storeId,
+    tableNumber,
+  );
   const rows = await prisma.$queryRawUnsafe<TableSessionRow[]>(
     'SELECT * FROM TableSession WHERE storeId = ? AND tableNumber = ? LIMIT 1',
     storeId,
     tableNumber,
   );
-  if (rows[0]) return rows[0];
+  return rows[0]!;
+}
 
-  const id = `ts_${crypto.randomBytes(10).toString('hex')}`;
-  await prisma.$executeRawUnsafe(
-    `INSERT INTO TableSession
-      (id, storeId, tableNumber, status, createdAt, updatedAt)
-     VALUES (?, ?, ?, 'AVAILABLE', NOW(3), NOW(3))`,
-    id,
-    storeId,
-    tableNumber,
-  );
-  const created = await prisma.$queryRawUnsafe<TableSessionRow[]>(
-    'SELECT * FROM TableSession WHERE id = ? LIMIT 1',
-    id,
-  );
-  return created[0]!;
+function hashesMatch(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a || !b) return false;
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
 }
 
 export function isTableLockedForToken(
@@ -130,7 +138,7 @@ export function isTableLockedForToken(
     return { locked: false, isOwner: true, status };
   }
   const hash = sessionToken ? hashSessionToken(sessionToken) : '';
-  const isOwner = Boolean(session.ownerTokenHash && hash && session.ownerTokenHash === hash);
+  const isOwner = hashesMatch(session.ownerTokenHash, hash);
   return { locked: !isOwner, isOwner, status };
 }
 
@@ -165,7 +173,7 @@ export async function activateTableSession(params: {
     const session = rows[0]!;
     const status = (session.status || 'AVAILABLE') as TableSessionStatus;
 
-    if (ACTIVE.includes(status) && session.ownerTokenHash && session.ownerTokenHash !== tokenHash) {
+    if (ACTIVE.includes(status) && session.ownerTokenHash && !hashesMatch(session.ownerTokenHash, tokenHash)) {
       return {
         ok: false as const,
         code: 'TABLE_LOCKED',
@@ -208,7 +216,7 @@ export async function activateTableSession(params: {
       toStatus: nextStatus,
       actor,
       meta: { orderId },
-    });
+    }, tx);
 
     const updated = await tx.$queryRawUnsafe<TableSessionRow[]>(
       'SELECT * FROM TableSession WHERE id = ? LIMIT 1',

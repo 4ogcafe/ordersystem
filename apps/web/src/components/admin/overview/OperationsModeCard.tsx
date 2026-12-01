@@ -111,11 +111,7 @@ export default function OperationsModeCard({
   };
 
   const applyMode = async (next: WorkingMode) => {
-    if (!isAdmin && (next === 'CLOSED' || next === 'MAINTENANCE' || next === 'OPEN')) {
-      if (next === 'BUSY') {
-        await pauseKitchen(30);
-        return;
-      }
+    if (!isAdmin && next !== 'BUSY') {
       toast.error('このモード変更は管理者のみ可能です');
       return;
     }

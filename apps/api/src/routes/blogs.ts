@@ -1,6 +1,6 @@
 import express from 'express';
 import { z } from 'zod';
-import { notFound, validationError } from '../lib/errors.js';
+import { notFound } from '../lib/errors.js';
 import { prisma } from '../lib/prisma.js';
 import { requireAdmin } from '../middleware/auth.js';
 import { publicCache } from '../middleware/cache.js';
@@ -163,7 +163,7 @@ router.get('/:slug', publicCache, async (req, res) => {
     });
 
     if (!post) {
-      throw notFound('BlogPost', slug);
+      throw notFound('BlogPost');
     }
 
     const relatedPosts = await (prisma as any).blogPost.findMany({
@@ -188,7 +188,7 @@ router.get('/:slug', publicCache, async (req, res) => {
     res.json({ post, relatedPosts });
   } catch (err: any) {
     if (err?.status === 404) throw err;
-    throw notFound('BlogPost', slug);
+    throw notFound('BlogPost');
   }
 });
 

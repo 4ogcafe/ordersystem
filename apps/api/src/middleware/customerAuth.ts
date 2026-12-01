@@ -33,8 +33,8 @@ const cookieOptions = () => ({
   path: '/',
 });
 
-export function issueCustomerSession(res: Response, customerId: string) {
-  const token = jwt.sign({}, config.jwtSecret, {
+export function issueCustomerSession(res: Response, customerId: string, sessionEpoch = 0) {
+  const token = jwt.sign({ sv: sessionEpoch }, config.jwtSecret, {
     subject: customerId,
     audience: CUSTOMER_AUDIENCE,
     expiresIn: CUSTOMER_SESSION_TTL_SECONDS,
@@ -47,11 +47,12 @@ export function clearCustomerSession(res: Response) {
   res.clearCookie('kalpana_customer', cookieOptions());
 }
 
-function customerIdFromToken(token: string): string | null {
+function customerFromToken(token: string): { id: string; sv?: number } | null {
   try {
     const payload = jwt.verify(token, config.jwtSecret, { algorithms: ['HS256'], audience: CUSTOMER_AUDIENCE });
     if (typeof payload === 'object' && typeof payload.sub === 'string' && payload.sub.length > 0) {
-      return payload.sub;
+      const sv = typeof (payload as { sv?: unknown }).sv === 'number' ? (payload as { sv: number }).sv : undefined;
+      return { id: payload.sub, sv };
     }
   } catch {
     // invalid or expired token
@@ -59,16 +60,20 @@ function customerIdFromToken(token: string): string | null {
   return null;
 }
 
-/** Loads the customer on every request so a disabled account is signed out immediately. */
+/** Loads the customer on every request so a disabled or password-reset account is signed out immediately. */
 async function loadCustomer(req: Request): Promise<SessionCustomer | null> {
   const token = readCookie(req, CUSTOMER_COOKIE) ?? readCookie(req, 'kalpana_customer');
-  const id = token ? customerIdFromToken(token) : null;
-  if (!id) return null;
+  const claims = token ? customerFromToken(token) : null;
+  if (!claims) return null;
   const customer = await prisma.customer.findFirst({
-    where: { id, isActive: { not: false } },
-    select: { id: true, name: true, email: true },
+    where: { id: claims.id, isActive: { not: false } },
+    select: { id: true, name: true, email: true, preferences: true },
   });
-  return customer ?? null;
+  if (!customer) return null;
+  const prefs = (customer.preferences as Record<string, unknown> | null) ?? {};
+  const epoch = typeof prefs.sessionEpoch === 'number' ? prefs.sessionEpoch : 0;
+  if (epoch > 0 && claims.sv !== epoch) return null;
+  return { id: customer.id, name: customer.name, email: customer.email };
 }
 
 /** Attaches req.customer when a valid session exists; guests continue without one. */

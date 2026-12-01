@@ -5,6 +5,7 @@ import type { PickupSettings } from '../lib/pickup.js';
 import type { StampSettings } from '../lib/stamps.js';
 
 export type StoredSettings = PickupSettings & DeliverySettings & LoyaltySettings & StampSettings & {
+  orderingEnabled?: boolean | null;
   pickupNoteJa?: string | null;
   taxRatePercent?: number | null;
   orderingPausedUntil?: Date | null;

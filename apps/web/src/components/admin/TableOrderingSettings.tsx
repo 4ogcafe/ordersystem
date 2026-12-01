@@ -230,14 +230,21 @@ export default function TableOrderingSettings({ onSaved }: { onSaved?: () => voi
     }
   };
 
+  const escapeHtml = (value: unknown): string =>
+    String(value ?? '').replace(/[&<>"']/g, ch => `&#${ch.charCodeAt(0)};`);
+
   const handlePrintSingleTableQr = (tableNum: string) => {
     const url = getTableOrderUrl(tableNum, selectedStore.id);
     const qrSvg = generateQrSvg(url, 200);
+    const safeStoreName = escapeHtml(selectedStore.name);
+    const safePrefix = escapeHtml(form.dineInTablePrefix);
+    const safeTable = escapeHtml(tableNum);
+    const safeUrl = escapeHtml(url);
     const html = `<!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8" />
-  <title>テーブル ${tableNum} - QRコードスタンド</title>
+  <title>テーブル ${safeTable} - QRコードスタンド</title>
   <style>
     @page { size: A5 portrait; margin: 10mm; }
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; text-align: center; color: #111; padding: 20px; }
@@ -252,12 +259,12 @@ export default function TableOrderingSettings({ onSaved }: { onSaved?: () => voi
 </head>
 <body>
   <div class="card">
-    <div class="store-name">本格インド料理 アダルサ ${selectedStore.name}</div>
+    <div class="store-name">本格インド料理 アダルサ ${safeStoreName}</div>
     <div class="title">お席からスマホでご注文</div>
-    <div class="table-badge">${form.dineInTablePrefix}${tableNum} 番席</div>
+    <div class="table-badge">${safePrefix}${safeTable} 番席</div>
     <div class="qr-box">${qrSvg}</div>
     <div class="instructions">カメラアプリでQRコードを読み取ってください。<br />メニューの閲覧とお席からのご注文が可能です。</div>
-    <div class="step" style="font-size:11px;word-break:break-all;color:#6b7280;margin-top:10px;">${url}</div>
+    <div class="step" style="font-size:11px;word-break:break-all;color:#6b7280;margin-top:10px;">${safeUrl}</div>
     <div class="step">※ お会計は食後にレジカウンターにてお申し付けください</div>
   </div>
 </body>
@@ -266,17 +273,20 @@ export default function TableOrderingSettings({ onSaved }: { onSaved?: () => voi
   };
 
   const handleBatchPrintAllTables = () => {
+    const safeStoreName = escapeHtml(selectedStore.name);
+    const safePrefix = escapeHtml(form.dineInTablePrefix);
     const cardsHtml = parsedTables.map(tNum => {
       const url = getTableOrderUrl(tNum, selectedStore.id);
       const qrSvg = generateQrSvg(url, 180);
+      const safeT = escapeHtml(tNum);
       return `
       <div class="card" style="page-break-after: always; margin-bottom: 30px;">
-        <div class="store-name">本格インド料理 アダルサ ${selectedStore.name}</div>
+        <div class="store-name">本格インド料理 アダルサ ${safeStoreName}</div>
         <div class="title">お席からスマホでラクラク注文</div>
-        <div class="table-badge">${form.dineInTablePrefix}${tNum} 番席</div>
+        <div class="table-badge">${safePrefix}${safeT} 番席</div>
         <div class="qr-box">${qrSvg}</div>
         <div class="instructions">カメラでQRコードを読み取って注文画面へ</div>
-        <div class="step">テーブル番号: <strong>${tNum}</strong>（食後にレジにてお会計）</div>
+        <div class="step">テーブル番号: <strong>${safeT}</strong>（食後にレジにてお会計）</div>
       </div>
       `;
     }).join('\n');
@@ -285,7 +295,7 @@ export default function TableOrderingSettings({ onSaved }: { onSaved?: () => voi
 <html>
 <head>
   <meta charset="utf-8" />
-  <title>全テーブルQRコード一括印刷 - ${selectedStore.name}</title>
+  <title>全テーブルQRコード一括印刷 - ${safeStoreName}</title>
   <style>
     @page { size: A5 portrait; margin: 10mm; }
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; text-align: center; color: #111; margin: 0; padding: 10px; }

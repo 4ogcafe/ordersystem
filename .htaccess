@@ -39,9 +39,9 @@ DirectoryIndex index.html index.php
   # ----------------------------------------------------------------------
   RewriteRule (^|/)(\.env.*|kalpana-config\.php|adarsha-config\.php|config\.php)$ - [F,L]
   RewriteRule ^api/config\.php$ - [F,L]
-  RewriteRule ^(apps|packages|docs|\.agents|\.vscode|CLAUDE.*)(/.*)?$ - [F,L]
-  RewriteRule (^|/)(package.*\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|docker-compose.*|composer\..*|tsconfig.*\.json|\.git.*)$ - [F,L]
-  RewriteRule \.(sql|sqlite|sqlite3|db|dump|bak|backup|old|save|swp|tmp|temp|log)$ - [F,L]
+  RewriteRule ^(apps|packages|docs|e2e|scripts|node_modules|\.pnpm-store|\.agents|\.vscode|CLAUDE.*)(/.*)?$ - [F,L]
+  RewriteRule (^|/)(package.*\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|docker-compose.*|composer\..*|tsconfig.*\.json|PROMPT-ANTIGRAVITY\.md|README\.md|testFilter\.js|\.git.*)$ - [F,L]
+  RewriteRule \.(sql|sqlite|sqlite3|db|dump|bak|backup|old|save|swp|tmp|temp|log|md)$ - [F,L]
 
   # ----------------------------------------------------------------------
   # SERVE EXISTING STATIC ASSETS & FILES DIRECTLY
@@ -101,7 +101,9 @@ DirectoryIndex index.html index.php
   Header set X-Frame-Options "SAMEORIGIN"
   Header set X-XSS-Protection "1; mode=block"
   Header set Referrer-Policy "strict-origin-when-cross-origin"
-  Header set X-Robots-Tag "noarchive, noimageindex"
+  Header set Permissions-Policy "geolocation=(self), camera=(self), microphone=(), payment=(self)"
+  Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains" env=HTTPS
+  Header set X-Robots-Tag "noarchive"
 
   # Strictly prevent caching of API requests and dynamic scripts
   <FilesMatch "\.php$">

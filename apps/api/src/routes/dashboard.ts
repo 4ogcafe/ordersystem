@@ -686,6 +686,7 @@ const SECRET_STRIP_KEYS = new Set([
   'privateKey',
   'webhookSecret',
   'apiKey',
+  'apiSecret',
 ]);
 
 function stripSecrets(value: unknown): unknown {

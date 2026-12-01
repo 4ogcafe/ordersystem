@@ -447,8 +447,8 @@ export default function CashCounter() {
     apiFetch('/api/v1/auth/me')
       .then(r => r.ok ? r.json() : Promise.reject())
       .then(d => {
-        if (d.token) {
-          setStaffSession(d.token, d.user, false);
+        if (d?.user) {
+          setStaffSession(null, d.user, false);
         }
         setUser(d.user);
       })
@@ -916,8 +916,11 @@ export default function CashCounter() {
       setBalancingModal(false);
 
       // Print Z-Report
+      const esc = (v: unknown) =>
+        String(v ?? '').replace(/[&<>"']/g, ch => `&#${ch.charCodeAt(0)};`);
       const branch = stores.find(s => s.id === branchId) || stores[0];
-      const storeName = branch?.name || DEFAULT_STORE_SETTINGS.storeNameJa;
+      const storeName = esc(branch?.name || DEFAULT_STORE_SETTINGS.storeNameJa);
+      const closedBy = esc(data.shift?.closedBy || 'Staff');
       const reportHtml = `
 <!DOCTYPE html>
 <html>
@@ -939,7 +942,7 @@ export default function CashCounter() {
   <div class="center bold">日計精算レシート (Z-Report)</div>
   <div class="center">${new Date().toLocaleString('ja-JP')}</div>
   <div class="divider"></div>
-  <div class="row"><span>レジ担当:</span><span>${data.shift?.closedBy || 'Staff'}</span></div>
+  <div class="row"><span>レジ担当:</span><span>${closedBy}</span></div>
   <div class="row"><span>締め日時:</span><span>${new Date().toLocaleTimeString('ja-JP')}</span></div>
   <div class="double-divider"></div>
   <div class="row bold"><span>本日売上合計:</span><span>${yen(stats.todaySales)}</span></div>
@@ -2592,7 +2595,7 @@ export default function CashCounter() {
                     <button
                       type="button"
                       disabled={settling}
-                      onClick={handleSettleActiveOrder}
+                      onClick={() => void handleSettleActiveOrder()}
                       style={{
                         padding: '14px',
                         borderRadius: '10px',

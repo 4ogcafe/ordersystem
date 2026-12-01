@@ -179,15 +179,20 @@ export async function getAllApplications(): Promise<JobApplication[]> {
   return [];
 }
 
-/** Save full applications list */
+/** Save full applications list, bounded safely within MySQL TEXT (64KB) */
 export async function saveAllApplications(apps: JobApplication[]): Promise<JobApplication[]> {
-  const json = JSON.stringify(apps);
+  const bounded = apps.slice(0, 100);
+  let json = JSON.stringify(bounded);
+  while (Buffer.byteLength(json, 'utf8') > 60_000 && bounded.length > 1) {
+    bounded.pop();
+    json = JSON.stringify(bounded);
+  }
   await prisma.appSecret.upsert({
     where: { id: APPLICATIONS_SECRET_KEY },
     create: { id: APPLICATIONS_SECRET_KEY, publicKey: json, privateKey: '' },
     update: { publicKey: json },
   });
-  return apps;
+  return bounded;
 }
 
 /** Submit a new job application */

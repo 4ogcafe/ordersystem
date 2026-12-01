@@ -131,8 +131,6 @@ async function findQrRow(opts: {
   await ensureTable();
   const parsed = opts.qrCode ? parseQrInput(opts.qrCode) : { qrCode: '' };
   const qrCode = parsed.qrCode;
-  const storeId = (opts.storeId || parsed.storeId || '').trim();
-  const tableNumber = (opts.tableNumber || parsed.tableNumber || '').trim();
 
   if (qrCode) {
     const rows = await prisma.$queryRawUnsafe<TableQrRow[]>(
@@ -141,23 +139,6 @@ async function findQrRow(opts: {
     );
     if (rows[0]) return rows[0];
   }
-  if (storeId && tableNumber) {
-    const rows = await prisma.$queryRawUnsafe<TableQrRow[]>(
-      'SELECT * FROM TableQrCode WHERE storeId = ? AND tableNumber = ? LIMIT 1',
-      storeId,
-      tableNumber,
-    );
-    if (rows[0]) return rows[0];
-    // Auto-create missing table QR so printed store+table links still work
-    await ensureStoreTableQrCodes();
-    const again = await prisma.$queryRawUnsafe<TableQrRow[]>(
-      'SELECT * FROM TableQrCode WHERE storeId = ? AND tableNumber = ? LIMIT 1',
-      storeId,
-      tableNumber,
-    );
-    return again[0] || null;
-  }
-  // Table-only links are ambiguous across branches — require storeId (対象店舗).
   return null;
 }
 
@@ -182,7 +163,13 @@ function readQrToken(req: express.Request): string | undefined {
   if (header?.trim()) return header.trim();
   for (const part of (req.headers.cookie ?? '').split(';')) {
     const [key, ...rest] = part.trim().split('=');
-    if (key === QR_COOKIE) return decodeURIComponent(rest.join('='));
+    if (key === QR_COOKIE) {
+      try {
+        return decodeURIComponent(rest.join('='));
+      } catch {
+        return undefined;
+      }
+    }
   }
   return undefined;
 }
@@ -224,12 +211,8 @@ router.post('/validate', async (req, res) => {
   const storeId = input.storeId || input.store || parsed.storeId || '';
   const tableNumber = input.tableNumber || input.table || parsed.tableNumber || '';
 
-  if (!qrCode && !tableNumber) {
+  if (!qrCode) {
     throw new AppError(400, 'QR_REQUIRED', 'QRコードをスキャンしてください。');
-  }
-  // Require store+table (or a resolvable QR code) — never silently bind the wrong branch.
-  if (!qrCode && tableNumber && !storeId) {
-    throw new AppError(400, 'STORE_REQUIRED', '店舗情報がないQRです。正しいお席のQRコードをスキャンしてください。');
   }
 
   const row = await findQrRow({ qrCode, storeId, tableNumber });
@@ -403,12 +386,15 @@ adminRouter.post('/regenerate', async (req, res) => {
   }
   await ensureTable();
   const newQrCode = `qr_${storeId}_${tableNumber}_${crypto.randomBytes(8).toString('hex')}`;
-  await prisma.$executeRawUnsafe(
+  const affected = await prisma.$executeRawUnsafe(
     'UPDATE TableQrCode SET qrCode = ?, updatedAt = NOW(3) WHERE storeId = ? AND tableNumber = ?',
     newQrCode,
     storeId,
     tableNumber,
   );
+  if (!affected) {
+    throw new AppError(404, 'NOT_FOUND', '指定されたテーブルQRが見つかりません。');
+  }
   res.json({ success: true, qrCode: newQrCode });
 });
 
@@ -425,11 +411,11 @@ adminRouter.post('/toggle', async (req, res) => {
   res.json({ success: true, isActive });
 });
 
-/** Verify a QR table session from X-QR-Session / cookie / body token. */
-export function verifyQrSessionFromRequest(
+/** Verify a QR table session from X-QR-Session / cookie / body token AND live DB QR status. */
+export async function verifyQrSessionFromRequest(
   req: express.Request,
   opts?: { sessionToken?: string | null; expectedTable?: string | null; expectedStoreId?: string | null },
-): { storeId: string; tableNumber: string; qrCode: string } {
+): Promise<{ storeId: string; tableNumber: string; qrCode: string; sessionToken: string }> {
   const token = (opts?.sessionToken || '').trim() || readQrToken(req) || '';
   if (!token) {
     throw new AppError(401, 'QR_SESSION_REQUIRED', 'お席のQRセッションが必要です。もう一度QRコードをスキャンしてください。');
@@ -441,7 +427,7 @@ export function verifyQrSessionFromRequest(
       storeId?: string;
       tableNumber?: string;
     };
-    if (payload.typ !== 'qr_session' || !payload.tableNumber) {
+    if (payload.typ !== 'qr_session' || !payload.tableNumber || !payload.qrCode) {
       throw new AppError(401, 'QR_SESSION_INVALID', 'お席セッションが無効です。もう一度QRコードをスキャンしてください。');
     }
     if (opts?.expectedTable && String(opts.expectedTable) !== String(payload.tableNumber)) {
@@ -450,10 +436,20 @@ export function verifyQrSessionFromRequest(
     if (opts?.expectedStoreId && payload.storeId && String(opts.expectedStoreId) !== String(payload.storeId)) {
       throw new AppError(403, 'QR_STORE_MISMATCH', 'QRの店舗と注文の店舗が一致しません。');
     }
+    await ensureTable();
+    const rows = await prisma.$queryRawUnsafe<TableQrRow[]>(
+      'SELECT isActive, expiresAt FROM TableQrCode WHERE qrCode = ? LIMIT 1',
+      payload.qrCode,
+    );
+    const row = rows[0];
+    if (!row || !row.isActive || (row.expiresAt && new Date(row.expiresAt).getTime() < Date.now())) {
+      throw new AppError(401, 'QR_SESSION_REVOKED', 'このQRコードは無効化または更新されました。お席の最新QRコードをスキャンしてください。');
+    }
     return {
       storeId: String(payload.storeId || ''),
       tableNumber: String(payload.tableNumber),
       qrCode: String(payload.qrCode || ''),
+      sessionToken: token,
     };
   } catch (err) {
     if (err instanceof AppError) throw err;
