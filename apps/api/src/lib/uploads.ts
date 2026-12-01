@@ -5,8 +5,17 @@ import { logger } from './logger.js';
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url));
 
-/** Monorepo root (`/…/adarsha`), parent of `apps/`. This file is at `apps/api/src/lib/`. */
+/** Monorepo root (`/…/adarsha`), parent of `apps/`. Works from both `src/` and compiled `dist/src/`. */
 export function monorepoRoot(): string {
+  let dir = moduleDir;
+  for (let i = 0; i < 6; i++) {
+    if (fs.existsSync(path.join(dir, 'pnpm-workspace.yaml')) || fs.existsSync(path.join(dir, 'apps', 'web'))) {
+      return dir;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
   return path.resolve(moduleDir, '../../../..');
 }
 

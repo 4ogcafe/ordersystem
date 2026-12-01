@@ -2,10 +2,27 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { logger } from './lib/logger.js';
-import { resolveUploadDir } from './lib/uploads.js';
+import { monorepoRoot, resolveUploadDir } from './lib/uploads.js';
 
 const isProduction = process.env.NODE_ENV === 'production';
 const MIN_SECRET_LENGTH = 32;
+
+function resolveDatabaseUrl(): string {
+  const explicit = process.env.DATABASE_URL?.trim();
+  if (explicit) return explicit;
+  const dbName = process.env.ADARSHA_DB_NAME?.trim() || process.env.DB_DATABASE?.trim();
+  const dbUser = process.env.ADARSHA_DB_USER?.trim() || process.env.DB_USERNAME?.trim();
+  if (dbName && dbUser) {
+    const dbHost = process.env.ADARSHA_DB_HOST?.trim() || process.env.DB_HOST?.trim() || 'localhost';
+    const dbPort = process.env.ADARSHA_DB_PORT?.trim() || process.env.DB_PORT?.trim() || '3306';
+    const dbPass = process.env.ADARSHA_DB_PASS ?? process.env.DB_PASSWORD ?? '';
+    const auth = dbPass !== ''
+      ? `${encodeURIComponent(dbUser)}:${encodeURIComponent(dbPass)}`
+      : encodeURIComponent(dbUser);
+    return `mysql://${auth}@${dbHost}:${dbPort}/${encodeURIComponent(dbName)}`;
+  }
+  return 'mysql://root:password@localhost:3306/adarsharestrodb';
+}
 
 function resolveJwtSecret(): string {
   const secret = process.env.JWT_SECRET;
@@ -27,9 +44,9 @@ function parseTrustProxy(value: string | undefined): boolean | number | string {
 export const config = {
   isProduction,
   port: Number(process.env.PORT) || 4000,
-  databaseUrl: process.env.DATABASE_URL || 'mysql://root:password@localhost:3306/adarsharestro',
+  databaseUrl: resolveDatabaseUrl(),
   jwtSecret: resolveJwtSecret(),
-  corsOrigins: (process.env.CORS_ORIGINS || 'http://localhost:5173')
+  corsOrigins: (process.env.CORS_ORIGINS || 'https://adarsha.jp,https://www.adarsha.jp,https://order.adarsha.jp,http://localhost:5173')
     .split(',')
     .map((origin) => origin.trim())
     .filter(Boolean),
@@ -48,10 +65,11 @@ export const config = {
   webDistDir: path.resolve(
     process.env.WEB_DIST_DIR ||
       [
+        path.join(monorepoRoot(), 'apps', 'web', 'dist'),
         path.join(process.cwd(), '..', 'web', 'dist'),
         path.join(process.cwd(), 'apps', 'web', 'dist'),
-      ].find((d) => fs.existsSync(d)) ||
-      path.join(process.cwd(), '..', 'web', 'dist'),
+      ].find((d) => fs.existsSync(path.join(d, 'index.html'))) ||
+      path.join(monorepoRoot(), 'apps', 'web', 'dist'),
   ),
   square: {
     accessToken: process.env.SQUARE_ACCESS_TOKEN?.trim() || '',

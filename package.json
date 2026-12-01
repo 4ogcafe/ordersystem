@@ -9,6 +9,9 @@
     "dev:web": "pnpm --filter web run dev",
     "api": "pnpm --filter api run dev",
     "web": "pnpm --filter web run dev",
+    "build": "pnpm --filter web build && pnpm --filter api build",
+    "start": "pnpm --filter api start",
+    "deploy:sync-root": "pnpm --filter web build && rm -rf assets && cp -R apps/web/dist/assets ./assets && cp apps/web/dist/index.html ./index.html",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "keywords": [],
