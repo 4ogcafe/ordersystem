@@ -10386,7 +10386,64 @@ function smtpCmd($fp, string $cmd, array $codes, string $label): string {
 }
 
 /** Send one HTML message through an authenticated SMTP server (SMTPS 465 / STARTTLS 587 / None). */
-function smtpSendMessage(string $host, int $port, string $user, string $pass, string $fromEmail, string $fromName, string $toEmail, string $subject, string $html, string $encryption = '', string $replyTo = '', int $timeoutSec = 12): void {
+function adarshaHtmlToPlainText(string $html): string {
+    $text = preg_replace('/<style\b[^>]*>.*?<\/style>/is', '', $html) ?? $html;
+    $text = preg_replace('/<title\b[^>]*>.*?<\/title>/is', '', $text) ?? $text;
+    $text = preg_replace('/<!--.*?-->/s', '', $text) ?? $text;
+    $text = preg_replace_callback('/<a\s+[^>]*href=["\']([^"\']+)["\'][^>]*>(.*?)<\/a>/is', function ($m) {
+        $label = trim(strip_tags($m[2]));
+        $href = trim($m[1]);
+        if ($label === '' || $label === $href) return $href;
+        return "{$label} ({$href})";
+    }, $text) ?? $text;
+    $text = preg_replace('/<\/td>\s*<td[^>]*>/is', ': ', $text) ?? $text;
+    $text = preg_replace('/<br\s*\/?>/i', "\n", $text) ?? $text;
+    $text = preg_replace('/<\/(?:tr|p|div|h1|h2|h3|h4|li|table)>/i', "\n", $text) ?? $text;
+    $text = strip_tags($text);
+    $text = html_entity_decode($text, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+    $text = preg_replace("/[ \t]+\n/", "\n", $text) ?? $text;
+    $text = preg_replace("/\n[ \t]+/", "\n", $text) ?? $text;
+    $text = preg_replace("/\n{3,}/", "\n\n", $text) ?? $text;
+    return trim($text);
+}
+
+function adarshaWrapSmtpLines(string $input, int $maxBytes = 760): string {
+    $normalized = preg_replace("/\r\n|\r|\n/", "\r\n", $input) ?? $input;
+    $out = [];
+    foreach (explode("\r\n", $normalized) as $line) {
+        if (strlen($line) <= $maxBytes) {
+            $out[] = $line;
+            continue;
+        }
+        $remaining = $line;
+        while (strlen($remaining) > $maxBytes) {
+            $slice = function_exists('mb_strcut') ? mb_strcut($remaining, 0, $maxBytes, 'UTF-8') : substr($remaining, 0, $maxBytes);
+            if ($slice === '') {
+                $slice = substr($remaining, 0, $maxBytes);
+            }
+            $splitAt = strrpos($slice, '><');
+            if ($splitAt !== false && $splitAt > 0) {
+                $chunk = substr($slice, 0, $splitAt + 1);
+            } else {
+                $spaceAt = strrpos($slice, ' ');
+                $chunk = ($spaceAt !== false && $spaceAt > 0) ? substr($slice, 0, $spaceAt) : $slice;
+            }
+            $len = strlen($chunk);
+            if ($len <= 0) {
+                $chunk = $slice;
+                $len = strlen($chunk);
+            }
+            $out[] = rtrim($chunk);
+            $remaining = ltrim(substr($remaining, $len));
+        }
+        if ($remaining !== '') {
+            $out[] = $remaining;
+        }
+    }
+    return implode("\r\n", $out);
+}
+
+function smtpSendMessage(string $host, int $port, string $user, string $pass, string $fromEmail, string $fromName, string $toEmail, string $subject, string $html, string $encryption = '', string $replyTo = '', int $timeoutSec = 12, array $extraHeaders = [], string $plainTextOverride = ''): void {
     foreach ([$host, $user, $fromEmail, $toEmail, $replyTo] as $headerCandidate) {
         if ($headerCandidate !== '' && preg_match('/[\r\n\0]/', $headerCandidate)) {
             throw new RuntimeException('Invalid SMTP header character');
@@ -10432,10 +10489,17 @@ function smtpSendMessage(string $host, int $port, string $user, string $pass, st
         smtpCmd($fp, 'MAIL FROM:<' . $fromEmail . '>', [250], 'MAIL FROM');
         smtpCmd($fp, 'RCPT TO:<' . $toEmail . '>', [250, 251], 'RCPT TO');
         smtpCmd($fp, 'DATA', [354], 'DATA');
-        $body = preg_replace("/\r\n|\r|\n/", "\r\n", $html);
-        $body = preg_replace('/^\./m', '..', $body);
+
+        $boundary = '=_adarsha_' . bin2hex(random_bytes(12));
+        $plainText = trim($plainTextOverride) !== '' ? trim($plainTextOverride) : (adarshaHtmlToPlainText($html) ?: $subject);
+        $wrappedText = adarshaWrapSmtpLines($plainText, 760);
+        $wrappedHtml = adarshaWrapSmtpLines($html, 760);
+        $atPos = strrpos($fromEmail, '@');
+        $domainCandidate = $atPos !== false ? strtolower(trim(substr($fromEmail, $atPos + 1))) : '';
+        $domain = ($domainCandidate !== '' && preg_match('/^[a-z0-9.-]+$/', $domainCandidate) && strpos($domainCandidate, '.') !== false) ? $domainCandidate : 'adarsha.jp';
+
         $encodedName = '=?UTF-8?B?' . base64_encode($fromName) . '?=';
-        $msgId = '<' . bin2hex(random_bytes(12)) . '@adarsha.jp>';
+        $msgId = '<' . bin2hex(random_bytes(12)) . '@' . $domain . '>';
         $headers = "Date: " . date('r') . "\r\n"
             . "Message-ID: {$msgId}\r\n"
             . "From: {$encodedName} <{$fromEmail}>\r\n"
@@ -10443,12 +10507,29 @@ function smtpSendMessage(string $host, int $port, string $user, string $pass, st
         if ($replyTo !== '' && filter_var($replyTo, FILTER_VALIDATE_EMAIL)) {
             $headers .= "Reply-To: <{$replyTo}>\r\n";
         }
-        $payload = $headers
-            . "Subject: {$subject}\r\n"
+        $headers .= "Subject: {$subject}\r\n"
             . "MIME-Version: 1.0\r\n"
+            . "Content-Language: ja\r\n";
+        foreach ($extraHeaders as $eh) {
+            if (is_string($eh) && $eh !== '' && !preg_match('/[\r\n\0]/', $eh)) {
+                $headers .= $eh . "\r\n";
+            }
+        }
+        $headers .= "Content-Type: multipart/alternative; boundary=\"{$boundary}\"\r\n";
+
+        $mimeBody = "This is a multi-part message in MIME format.\r\n\r\n"
+            . "--{$boundary}\r\n"
+            . "Content-Type: text/plain; charset=UTF-8\r\n"
+            . "Content-Transfer-Encoding: 8bit\r\n\r\n"
+            . $wrappedText . "\r\n\r\n"
+            . "--{$boundary}\r\n"
             . "Content-Type: text/html; charset=UTF-8\r\n"
-            . "Content-Transfer-Encoding: 8bit\r\n"
-            . "\r\n" . $body . "\r\n.";
+            . "Content-Transfer-Encoding: 8bit\r\n\r\n"
+            . $wrappedHtml . "\r\n\r\n"
+            . "--{$boundary}--";
+        $mimeBody = preg_replace('/^\./m', '..', $mimeBody);
+
+        $payload = $headers . "\r\n" . $mimeBody . "\r\n.";
         smtpCmd($fp, $payload, [250], 'message');
         smtpCmd($fp, 'QUIT', [221], 'QUIT');
     } finally {
@@ -10660,44 +10741,102 @@ function saveSmtpConfig(PDO $pdo, array $input): array {
     return getPublicSmtpView($pdo);
 }
 
-function adarshaEmailLayout(string $heading, string $badge, string $bodyHtml, string $senderEmail = 'info@adarsha.jp'): string {
+function adarshaEmailInfoTable(array $rows): string {
+    $filtered = array_values(array_filter($rows, function ($r) {
+        return isset($r['valueHtml']) && $r['valueHtml'] !== '';
+    }));
+    if (empty($filtered)) return '';
+    $body = '';
+    $total = count($filtered);
+    foreach ($filtered as $idx => $r) {
+        $border = ($idx === $total - 1) ? '0' : '1px solid #efe6da';
+        $safeLabel = htmlspecialchars((string)$r['label'], ENT_QUOTES, 'UTF-8');
+        $body .= "<tr>"
+            . "<td style=\"padding:10px 14px;border-bottom:{$border};width:34%;color:#7a6554;font-size:13px;font-weight:700;vertical-align:top;\">{$safeLabel}</td>"
+            . "<td style=\"padding:10px 14px;border-bottom:{$border};color:#2b211c;font-size:14px;line-height:1.6;vertical-align:top;\">{$r['valueHtml']}</td>"
+            . "</tr>";
+    }
+    return "<table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" width=\"100%\" style=\"width:100%;border-collapse:separate;border-spacing:0;background-color:#fbf8f3;border:1px solid #eadfce;border-radius:10px;margin:18px 0;\">{$body}</table>";
+}
+
+function adarshaEmailItemsTable(array $items): string {
+    if (empty($items)) return '';
+    $rows = '';
+    $total = count($items);
+    foreach (array_values($items) as $idx => $line) {
+        $border = ($idx === $total - 1) ? '0' : '1px solid #efe6da';
+        $itemName = htmlspecialchars((string)(($line['nameJa'] ?? '') ?: ($line['nameEn'] ?? '') ?: '商品'), ENT_QUOTES, 'UTF-8');
+        $qty = (int)($line['quantity'] ?? 1);
+        $lineTotal = number_format((int)($line['lineTotal'] ?? 0));
+        $rows .= "<tr>"
+            . "<td style=\"padding:9px 14px;border-bottom:{$border};color:#2b211c;font-size:14px;\">{$itemName} <span style=\"color:#7a6554;\">× {$qty}</span></td>"
+            . "<td align=\"right\" style=\"padding:9px 14px;border-bottom:{$border};color:#2b211c;font-size:14px;font-weight:700;white-space:nowrap;\">¥{$lineTotal}</td>"
+            . "</tr>";
+    }
+    return "<table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" width=\"100%\" style=\"width:100%;border-collapse:separate;border-spacing:0;background-color:#ffffff;border:1px solid #eadfce;border-radius:10px;margin:16px 0;\">"
+        . "<tr><td colspan=\"2\" style=\"padding:10px 14px;background-color:#f7f1e7;border-bottom:1px solid #eadfce;font-size:12px;font-weight:700;color:#6e5a49;letter-spacing:0.06em;\">ご注文明細</td></tr>"
+        . $rows
+        . "</table>";
+}
+
+function adarshaEmailButton(string $label, string $href): string {
+    $safeHref = htmlspecialchars($href, ENT_QUOTES, 'UTF-8');
+    $safeLabel = htmlspecialchars($label, ENT_QUOTES, 'UTF-8');
+    return "<table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" align=\"center\" style=\"margin:24px auto 8px auto;\">"
+        . "<tr><td align=\"center\" bgcolor=\"#b5451b\" style=\"background-color:#b5451b;border-radius:9999px;\">"
+        . "<a href=\"{$safeHref}\" target=\"_blank\" rel=\"noopener noreferrer\" style=\"display:inline-block;padding:13px 30px;font-size:14px;font-weight:700;color:#ffffff;text-decoration:none;border-radius:9999px;\">{$safeLabel}</a>"
+        . "</td></tr></table>";
+}
+
+function adarshaEmailLayout(string $heading, string $badge, string $bodyHtml, string $senderEmail = 'info@adarsha.jp', array $opts = []): string {
     $safeHeading = htmlspecialchars($heading, ENT_QUOTES, 'UTF-8');
     $safeBadge = htmlspecialchars($badge, ENT_QUOTES, 'UTF-8');
     $safeSender = htmlspecialchars($senderEmail, ENT_QUOTES, 'UTF-8');
+    $preheader = htmlspecialchars((string)($opts['preheader'] ?? "{$heading} — 本格インド・ネパール料理 アダルサ (ADARSHA)"), ENT_QUOTES, 'UTF-8');
+    $footerReason = htmlspecialchars((string)($opts['footerReason'] ?? '本メールはアダルサ公式サイト（https://adarsha.jp）をご利用いただいたお客様・店舗宛に送信しています。'), ENT_QUOTES, 'UTF-8');
+    $fontStack = '"Hiragino Kaku Gothic ProN","Hiragino Sans","Noto Sans JP","Yu Gothic",Meiryo,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif';
     return <<<HTML
 <!DOCTYPE html>
 <html lang="ja">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="light">
+<meta name="supported-color-schemes" content="light">
 <title>{$safeHeading}</title>
-<style>
-  body { margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Hiragino Sans", "Noto Sans JP", sans-serif; background-color: #faf7f2; color: #2a2321; line-height: 1.65; }
-  .email-container { max-width: 580px; margin: 28px auto; background: #ffffff; border-radius: 16px; overflow: hidden; box-shadow: 0 8px 28px rgba(43,22,9,0.08); border: 1px solid #eadfce; }
-  .header { background: linear-gradient(135deg, #3c1c0d 0%, #8a3516 100%); padding: 28px 24px; text-align: center; color: #ffffff; }
-  .badge { display: inline-block; padding: 4px 12px; border-radius: 9999px; background: rgba(242,168,59,0.2); border: 1px solid rgba(255,217,191,0.35); color: #ffd9bf; font-size: 11px; font-weight: 700; letter-spacing: 0.1em; margin-bottom: 10px; }
-  .header h1 { margin: 0; font-size: 21px; letter-spacing: 0.04em; font-weight: 800; }
-  .content { padding: 28px 26px; font-size: 15px; }
-  .box { background: #fffaf3; border: 1px solid #f2dfc8; border-radius: 12px; padding: 16px 18px; margin: 18px 0; }
-  .btn { display: inline-block; background: #b5451b; color: #ffffff !important; text-decoration: none; padding: 12px 28px; border-radius: 9999px; font-weight: 700; font-size: 14px; }
-  .meta-table { width: 100%; border-collapse: collapse; font-size: 14px; }
-  .meta-table td { padding: 7px 0; border-bottom: 1px solid #f3ece2; vertical-align: top; }
-  .meta-table td:first-child { color: #7a6a5c; width: 34%; font-weight: 600; }
-  .footer { background: #f7f1e7; padding: 18px 24px; text-align: center; font-size: 12px; color: #6e5f52; border-top: 1px solid #eadfce; }
-</style>
 </head>
-<body>
-<div class="email-container">
-  <div class="header">
-    <div class="badge">{$safeBadge}</div>
-    <h1>{$safeHeading}</h1>
-  </div>
-  <div class="content">{$bodyHtml}</div>
-  <div class="footer">
-    <strong>本格インド・ネパール料理 アダルサ (ADARSHA)</strong><br>
-    東京都・千葉県・神奈川県にて展開中 / Contact: {$safeSender}
-  </div>
-</div>
+<body style="margin:0;padding:0;background-color:#f6f1ea;color:#2b211c;font-family:{$fontStack};-webkit-text-size-adjust:100%;">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent;mso-hide:all;">{$preheader}&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;</div>
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" bgcolor="#f6f1ea" style="background-color:#f6f1ea;width:100%;">
+  <tr>
+    <td align="center" style="padding:28px 14px;">
+      <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="600" style="width:100%;max-width:600px;background-color:#ffffff;border:1px solid #eadfce;border-radius:14px;overflow:hidden;">
+        <tr>
+          <td bgcolor="#d99b43" style="background-color:#d99b43;height:4px;font-size:0;line-height:0;">&nbsp;</td>
+        </tr>
+        <tr>
+          <td align="center" bgcolor="#3c1c0d" style="background-color:#3c1c0d;background-image:linear-gradient(135deg,#34170b 0%,#833114 100%);padding:26px 24px;color:#ffffff;">
+            <div style="font-size:11px;font-weight:700;letter-spacing:0.18em;color:#f4c57e;margin:0 0 8px 0;">ADARSHA &nbsp;|&nbsp; AUTHENTIC INDIAN &amp; NEPALESE CUISINE</div>
+            <div style="display:inline-block;padding:4px 12px;border-radius:9999px;background-color:#5b2914;border:1px solid #a9693f;color:#ffe5cf;font-size:11px;font-weight:700;letter-spacing:0.06em;margin:0 0 10px 0;">{$safeBadge}</div>
+            <h1 style="margin:0;font-size:21px;line-height:1.4;font-weight:800;color:#ffffff;">{$safeHeading}</h1>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:28px 26px;font-size:15px;line-height:1.75;color:#2b211c;">
+            {$bodyHtml}
+          </td>
+        </tr>
+        <tr>
+          <td align="center" bgcolor="#f9f5ee" style="background-color:#f9f5ee;padding:20px 24px;border-top:1px solid #eadfce;font-size:12px;line-height:1.7;color:#6e5a49;">
+            <div style="font-weight:700;color:#3c1c0d;font-size:13px;margin-bottom:4px;">本格インド・ネパール料理 アダルサ（ADARSHA）</div>
+            <div>東京・千葉・神奈川エリア店舗 &nbsp;|&nbsp; <a href="https://adarsha.jp" target="_blank" rel="noopener noreferrer" style="color:#9e3c16;text-decoration:underline;">https://adarsha.jp</a> &nbsp;|&nbsp; <a href="mailto:{$safeSender}" style="color:#9e3c16;text-decoration:underline;">{$safeSender}</a></div>
+            <div style="margin-top:8px;font-size:11px;color:#8c7866;">{$footerReason}</div>
+          </td>
+        </tr>
+      </table>
+    </td>
+  </tr>
+</table>
 </body>
 </html>
 HTML;
@@ -10731,6 +10870,8 @@ function adarshaSendEmail(PDO $pdo, string $toEmail, string $subject, string $ht
     $encodedSubject = '=?UTF-8?B?' . base64_encode($subject) . '?=';
     $replyTo = trim((string)($opts['replyTo'] ?? $smtp['replyTo'] ?? $smtp['fromAddress']));
     $timeout = (int)($opts['timeout'] ?? 8);
+    $extraHeaders = is_array($opts['extraHeaders'] ?? null) ? $opts['extraHeaders'] : [];
+    $plainText = (string)($opts['text'] ?? '');
     try {
         smtpSendMessage(
             (string)$smtp['host'],
@@ -10744,7 +10885,9 @@ function adarshaSendEmail(PDO $pdo, string $toEmail, string $subject, string $ht
             $html,
             (string)$smtp['encryption'],
             $replyTo,
-            $timeout
+            $timeout,
+            $extraHeaders,
+            $plainText
         );
         return true;
     } catch (Throwable $e) {
@@ -10763,24 +10906,28 @@ function sendSmtpTestEmail(PDO $pdo, array $input, string $fallbackEmail): array
         return ['ok' => false, 'message' => '送信先テストメールアドレスの形式が正しくありません。'];
     }
     $fromAddr = trim((string)($input['fromAddress'] ?? $smtp['fromAddress'] ?: 'info@adarsha.jp'));
+    $infoCard = adarshaEmailInfoTable([
+        ['label' => 'SMTPホスト', 'valueHtml' => htmlspecialchars((string)($input['host'] ?? $smtp['host']), ENT_QUOTES, 'UTF-8') . ':' . (int)($input['port'] ?? $smtp['port'])],
+        ['label' => '暗号化方式', 'valueHtml' => htmlspecialchars(strtoupper((string)($input['encryption'] ?? $smtp['encryption'])), ENT_QUOTES, 'UTF-8')],
+        ['label' => '送信元', 'valueHtml' => htmlspecialchars($fromAddr, ENT_QUOTES, 'UTF-8')],
+        ['label' => '送信日時', 'valueHtml' => date('Y/m/d H:i:s T')],
+    ]);
     $html = adarshaEmailLayout(
-        'SMTP メール通知テスト',
-        'SMTP CONNECTION TEST',
-        '<p>アダルサ管理画面からのSMTPテストメールです。</p>'
-        . '<div class="box"><table class="meta-table">'
-        . '<tr><td>SMTPホスト</td><td>' . htmlspecialchars((string)($input['host'] ?? $smtp['host']), ENT_QUOTES, 'UTF-8') . ':' . (int)($input['port'] ?? $smtp['port']) . '</td></tr>'
-        . '<tr><td>暗号化方式</td><td>' . htmlspecialchars(strtoupper((string)($input['encryption'] ?? $smtp['encryption'])), ENT_QUOTES, 'UTF-8') . '</td></tr>'
-        . '<tr><td>送信元</td><td>' . htmlspecialchars($fromAddr, ENT_QUOTES, 'UTF-8') . '</td></tr>'
-        . '<tr><td>送信日時</td><td>' . date('Y-m-d H:i:s T') . '</td></tr>'
-        . '</table></div>'
-        . '<p>このメールが届いていれば、SMTP設定は正常に動作しています。</p>',
-        $fromAddr
+        'SMTP メール配信確認テスト',
+        '配信テスト / SMTP TEST',
+        '<p style="margin:0 0 12px 0;">アダルサ管理画面からのSMTP接続テストメールです。</p>'
+        . $infoCard
+        . '<p style="margin:12px 0 0 0;">このメールが受信トレイに届いていれば、ドメイン認証およびSMTP送信設定は正常に稼働しています。</p>',
+        $fromAddr,
+        ['preheader' => 'アダルサ管理画面からのSMTP接続および配信テストです。']
     );
     try {
-        adarshaSendEmail($pdo, $to, '【アダルサ】SMTP メール通知テスト', $html, [
+        adarshaSendEmail($pdo, $to, '【アダルサ】SMTP メール配信確認テスト', $html, [
             'overrideSmtp' => $input,
             'forceSend' => true,
             'throwOnError' => true,
+            'timeout' => 15,
+        ]);
         return ['ok' => true, 'to' => $to, 'message' => "{$to} 宛にテストメールを送信しました。"];
     } catch (Throwable $e) {
         return ['ok' => false, 'message' => '送信エラー: ' . $e->getMessage()];
@@ -10810,13 +10957,7 @@ function sendNewOrderNotifications(PDO $pdo, array $order): void {
         } catch (Throwable $e) {}
     }
 
-    $itemsRows = '';
-    foreach (($order['items'] ?? []) as $line) {
-        $itemName = htmlspecialchars((string)($line['nameJa'] ?: $line['nameEn'] ?: '商品'), ENT_QUOTES, 'UTF-8');
-        $qty = (int)($line['quantity'] ?? 1);
-        $lineTotal = number_format((int)($line['lineTotal'] ?? 0));
-        $itemsRows .= "<tr><td>{$itemName} × {$qty}</td><td style=\"text-align:right;font-weight:700;\">¥{$lineTotal}</td></tr>";
-    }
+    $itemsCard = adarshaEmailItemsTable(is_array($order['items'] ?? null) ? $order['items'] : []);
     $noteSafe = nl2br(htmlspecialchars((string)($order['note'] ?? ''), ENT_QUOTES, 'UTF-8'));
     $deliveryAddrText = '';
     if (($order['fulfillment'] ?? '') === 'DELIVERY' && !empty($order['deliveryAddress'])) {
@@ -10832,23 +10973,23 @@ function sendNewOrderNotifications(PDO $pdo, array $order): void {
             $deliveryAddrText = trim($order['deliveryAddress']);
         }
     }
-    $deliveryAddrRow = $deliveryAddrText !== '' ? '<tr><td>お届け先</td><td>' . htmlspecialchars($deliveryAddrText, ENT_QUOTES, 'UTF-8') . '</td></tr>' : '';
 
     if (!empty($events['newOrderRestaurant']) && filter_var($smtp['notifyEmail'], FILTER_VALIDATE_EMAIL)) {
-        $adminBody = '<p>新しいオンライン注文が入りました。</p>'
-            . '<div class="box"><table class="meta-table">'
-            . "<tr><td>注文番号</td><td><strong>{$numLabel}</strong></td></tr>"
-            . "<tr><td>種別</td><td>" . htmlspecialchars($fulfillJa . ($tableNumber !== '' ? " (席: {$tableNumber})" : ''), ENT_QUOTES, 'UTF-8') . "</td></tr>"
-            . "<tr><td>店舗</td><td>" . htmlspecialchars($storeName, ENT_QUOTES, 'UTF-8') . "</td></tr>"
-            . "<tr><td>お名前</td><td>{$custName}</td></tr>"
-            . "<tr><td>お電話</td><td>{$custPhone}</td></tr>"
-            . ($pickupTime !== '' ? "<tr><td>希望日時</td><td>{$pickupTime}</td></tr>" : '')
-            . $deliveryAddrRow
-            . "<tr><td>合計金額</td><td><strong style=\"color:#b5451b;font-size:17px;\">¥{$grandTotal}</strong></td></tr>"
-            . ($noteSafe !== '' ? "<tr><td>備考</td><td>{$noteSafe}</td></tr>" : '')
-            . '</table></div>'
-            . ($itemsRows !== '' ? "<div class=\"box\"><table class=\"meta-table\">{$itemsRows}</table></div>" : '');
-        $adminHtml = adarshaEmailLayout("新規注文受付 {$numLabel}", 'NEW ORDER ALERT', $adminBody, $smtp['fromAddress']);
+        $adminInfo = adarshaEmailInfoTable([
+            ['label' => '注文番号', 'valueHtml' => "<strong>{$numLabel}</strong>"],
+            ['label' => '種別', 'valueHtml' => htmlspecialchars($fulfillJa . ($tableNumber !== '' ? " (席: {$tableNumber})" : ''), ENT_QUOTES, 'UTF-8')],
+            ['label' => '店舗', 'valueHtml' => htmlspecialchars($storeName, ENT_QUOTES, 'UTF-8')],
+            ['label' => 'お名前', 'valueHtml' => $custName],
+            ['label' => 'お電話', 'valueHtml' => $custPhone],
+            ['label' => '希望日時', 'valueHtml' => htmlspecialchars($pickupTime, ENT_QUOTES, 'UTF-8')],
+            ['label' => 'お届け先', 'valueHtml' => htmlspecialchars($deliveryAddrText, ENT_QUOTES, 'UTF-8')],
+            ['label' => '合計金額', 'valueHtml' => "<strong style=\"color:#b5451b;font-size:17px;\">¥{$grandTotal}</strong>"],
+            ['label' => '備考', 'valueHtml' => $noteSafe],
+        ]);
+        $adminBody = '<p style="margin:0 0 12px 0;">新しいオンライン注文を受け付けました。</p>' . $adminInfo . $itemsCard;
+        $adminHtml = adarshaEmailLayout("新規注文受付 {$numLabel}", '店舗通知 / NEW ORDER', $adminBody, $smtp['fromAddress'], [
+            'preheader' => "{$storeName} に新しい{$fulfillJa}注文 ({$numLabel} / ¥{$grandTotal}) が入りました。",
+        ]);
         adarshaSendEmail($pdo, $smtp['notifyEmail'], "【新規注文 {$numLabel}】{$fulfillJa} - {$storeName} (¥{$grandTotal})", $adminHtml, [
             'replyTo' => filter_var($custEmail, FILTER_VALIDATE_EMAIL) ? $custEmail : $smtp['replyTo'],
         ]);
@@ -10856,19 +10997,22 @@ function sendNewOrderNotifications(PDO $pdo, array $order): void {
 
     if (!empty($events['newOrderCustomer']) && filter_var($custEmail, FILTER_VALIDATE_EMAIL)) {
         $trackUrl = 'https://adarsha.jp/order/status/' . rawurlencode((string)($order['token'] ?? ''));
-        $custBody = "<p>{$custName} 様</p>"
-            . '<p>この度はアダルサをご利用いただき誠にありがとうございます。下記内容でご注文を承りました。</p>'
-            . '<div class="box"><table class="meta-table">'
-            . "<tr><td>注文番号</td><td><strong>{$numLabel}</strong></td></tr>"
-            . "<tr><td>受取方法</td><td>" . htmlspecialchars($fulfillJa, ENT_QUOTES, 'UTF-8') . "</td></tr>"
-            . "<tr><td>店舗</td><td>" . htmlspecialchars($storeName, ENT_QUOTES, 'UTF-8') . "</td></tr>"
-            . ($pickupTime !== '' ? "<tr><td>予定日時</td><td>{$pickupTime}</td></tr>" : '')
-            . $deliveryAddrRow
-            . "<tr><td>お支払い合計</td><td><strong style=\"color:#b5451b;font-size:17px;\">¥{$grandTotal}</strong></td></tr>"
-            . '</table></div>'
-            . ($itemsRows !== '' ? "<div class=\"box\"><table class=\"meta-table\">{$itemsRows}</table></div>" : '')
-            . "<p style=\"text-align:center;margin:24px 0;\"><a class=\"btn\" href=\"{$trackUrl}\" target=\"_blank\">注文状況を確認する</a></p>";
-        $custHtml = adarshaEmailLayout("ご注文ありがとうございます ({$numLabel})", 'ORDER CONFIRMATION', $custBody, $smtp['fromAddress']);
+        $custInfo = adarshaEmailInfoTable([
+            ['label' => '注文番号', 'valueHtml' => "<strong>{$numLabel}</strong>"],
+            ['label' => '受取方法', 'valueHtml' => htmlspecialchars($fulfillJa, ENT_QUOTES, 'UTF-8')],
+            ['label' => '店舗', 'valueHtml' => htmlspecialchars($storeName, ENT_QUOTES, 'UTF-8')],
+            ['label' => '予定日時', 'valueHtml' => htmlspecialchars($pickupTime, ENT_QUOTES, 'UTF-8')],
+            ['label' => 'お届け先', 'valueHtml' => htmlspecialchars($deliveryAddrText, ENT_QUOTES, 'UTF-8')],
+            ['label' => 'お支払い合計', 'valueHtml' => "<strong style=\"color:#b5451b;font-size:17px;\">¥{$grandTotal}</strong>"],
+        ]);
+        $custBody = "<p style=\"margin:0 0 14px 0;font-weight:700;\">{$custName} 様</p>"
+            . '<p style="margin:0 0 14px 0;">この度はアダルサをご利用いただき誠にありがとうございます。下記内容にてご注文を承りました。</p>'
+            . $custInfo
+            . $itemsCard
+            . adarshaEmailButton('注文状況を確認する', $trackUrl);
+        $custHtml = adarshaEmailLayout("ご注文ありがとうございます ({$numLabel})", 'ご注文確認 / ORDER', $custBody, $smtp['fromAddress'], [
+            'preheader' => "{$storeName} でのご注文 ({$numLabel} / ¥{$grandTotal}) を承りました。",
+        ]);
         adarshaSendEmail($pdo, $custEmail, "【アダルサ】ご注文ありがとうございます ({$numLabel})", $custHtml);
     }
 }
@@ -10881,10 +11025,13 @@ function sendOrderReadyNotification(PDO $pdo, array $order): void {
     $numLabel = sprintf('#%03d', (int)($order['number'] ?? 0));
     $custName = htmlspecialchars((string)($order['customerName'] ?? 'お客様'), ENT_QUOTES, 'UTF-8');
     $trackUrl = 'https://adarsha.jp/order/status/' . rawurlencode((string)($order['token'] ?? ''));
-    $body = "<p>{$custName} 様</p>"
-        . "<p>お待たせいたしました。ご注文 <strong>{$numLabel}</strong> の準備が整いました。</p>"
-        . "<p style=\"text-align:center;margin:24px 0;\"><a class=\"btn\" href=\"{$trackUrl}\" target=\"_blank\">注文詳細を開く</a></p>";
-    $html = adarshaEmailLayout("お料理の準備が整いました ({$numLabel})", 'ORDER READY', $body, $smtp['fromAddress']);
+    $body = "<p style=\"margin:0 0 14px 0;font-weight:700;\">{$custName} 様</p>"
+        . "<p style=\"margin:0 0 16px 0;\">大変お待たせいたしました。ご注文 <strong>{$numLabel}</strong> のお料理が仕上がりました。</p>"
+        . "<p style=\"margin:0 0 18px 0;color:#6e5a49;font-size:14px;\">店舗カウンターにて注文番号「<strong>{$numLabel}</strong>」をお伝えください。</p>"
+        . adarshaEmailButton('注文詳細を開く', $trackUrl);
+    $html = adarshaEmailLayout("お料理の準備が整いました ({$numLabel})", '調理完了 / ORDER READY', $body, $smtp['fromAddress'], [
+        'preheader' => "ご注文 {$numLabel} の準備が整いました。店舗にてお受け取りいただけます。",
+    ]);
     adarshaSendEmail($pdo, $custEmail, "【アダルサ】ご注文 {$numLabel} の準備が整いました", $html);
 }
 
@@ -10900,15 +11047,23 @@ function sendContactNotifications(PDO $pdo, array $msg, bool $isNewsletter): voi
 
     if ($isNewsletter) {
         if (!empty($events['newsletterWelcome']) && filter_var($senderEmail, FILTER_VALIDATE_EMAIL)) {
-            $body = '<p>アダルサ ニュースレター（SPICE CLUB）へのご登録ありがとうございます。</p>'
-                . '<p>季節限定メニューのご案内や限定特典、お得なイベント情報をメールでお届けいたします。</p>';
-            $html = adarshaEmailLayout('ニュースレターご登録ありがとうございます', 'NEWSLETTER', $body, $smtp['fromAddress']);
-            adarshaSendEmail($pdo, $senderEmail, '【アダルサ】ニュースレターのご登録ありがとうございます', $html);
+            $body = '<p style="margin:0 0 14px 0;">アダルサ ニュースレター（SPICE CLUB）へのご登録ありがとうございます。</p>'
+                . '<p style="margin:0 0 18px 0;">季節限定メニューのご案内や会員様向けキャンペーン情報をお届けいたします。</p>'
+                . adarshaEmailButton('公式サイトを見る', 'https://adarsha.jp');
+            $html = adarshaEmailLayout('ニュースレターご登録ありがとうございます', 'SPICE CLUB', $body, $smtp['fromAddress'], [
+                'preheader' => '季節限定メニューやお知らせをお届けするアダルサ SPICE CLUB へようこそ。',
+                'footerReason' => "配信停止をご希望の場合は {$smtp['fromAddress']} までメールにてお知らせください。",
+            ]);
+            adarshaSendEmail($pdo, $senderEmail, '【アダルサ】ニュースレターご登録ありがとうございます', $html, [
+                'extraHeaders' => ["List-Unsubscribe: <mailto:{$smtp['fromAddress']}?subject=unsubscribe>"],
+            ]);
         }
         if (!empty($events['newsletterAlert']) && filter_var($smtp['notifyEmail'], FILTER_VALIDATE_EMAIL)) {
-            $body = '<p>ホームページのニュースレターフォームから新規登録がありました。</p>'
-                . "<div class=\"box\"><table class=\"meta-table\"><tr><td>メールアドレス</td><td>{$safeEmail}</td></tr></table></div>";
-            $html = adarshaEmailLayout('ニュースレター新規購読', 'NEW SUBSCRIBER', $body, $smtp['fromAddress']);
+            $body = '<p style="margin:0 0 12px 0;">ホームページのニュースレターフォームから新規登録がありました。</p>'
+                . adarshaEmailInfoTable([['label' => 'メールアドレス', 'valueHtml' => $safeEmail]]);
+            $html = adarshaEmailLayout('ニュースレター新規購読', '店舗通知 / NEWSLETTER', $body, $smtp['fromAddress'], [
+                'preheader' => "ニュースレター新規登録: {$senderEmail}",
+            ]);
             adarshaSendEmail($pdo, $smtp['notifyEmail'], "【アダルサ】ニュースレター新規登録: {$senderEmail}", $html);
         }
         return;
@@ -10933,19 +11088,17 @@ function sendContactNotifications(PDO $pdo, array $msg, bool $isNewsletter): voi
     }
 
     if (!empty($events['contactAlert']) && filter_var($smtp['notifyEmail'], FILTER_VALIDATE_EMAIL)) {
-        $storeRow = $reservedStore !== '' ? '<tr><td>予約店舗</td><td><strong>' . htmlspecialchars($reservedStore, ENT_QUOTES, 'UTF-8') . '</strong></td></tr>' : '';
-        $dateLine = $dateFormatted !== '' ? '<tr><td>希望日時</td><td><strong>' . htmlspecialchars($dateFormatted, ENT_QUOTES, 'UTF-8') . '</strong></td></tr>' : '';
-        $guestsLine = !empty($msg['guests']) ? '<tr><td>人数</td><td><strong>' . (int)$msg['guests'] . '名様</strong></td></tr>' : '';
-        $body = "<p>{$typeJa}フォームから新しいメッセージが届きました。</p>"
-            . '<div class="box"><table class="meta-table">'
-            . "<tr><td>種別</td><td><strong>{$typeJa}</strong></td></tr>"
-            . $storeRow
-            . "<tr><td>お名前</td><td>{$safeName}</td></tr>"
-            . "<tr><td>メール</td><td>{$safeEmail}</td></tr>"
-            . ($safePhone !== '' ? "<tr><td>お電話</td><td>{$safePhone}</td></tr>" : '')
-            . $dateLine . $guestsLine
-            . "<tr><td>内容</td><td>{$safeMsg}</td></tr>"
-            . '</table></div>';
+        $infoCard = adarshaEmailInfoTable([
+            ['label' => '種別', 'valueHtml' => "<strong>{$typeJa}</strong>"],
+            ['label' => '予約店舗', 'valueHtml' => $reservedStore !== '' ? '<strong>' . htmlspecialchars($reservedStore, ENT_QUOTES, 'UTF-8') . '</strong>' : ''],
+            ['label' => 'お名前', 'valueHtml' => $safeName],
+            ['label' => 'メール', 'valueHtml' => $safeEmail],
+            ['label' => 'お電話', 'valueHtml' => $safePhone],
+            ['label' => '希望日時', 'valueHtml' => $dateFormatted !== '' ? '<strong>' . htmlspecialchars($dateFormatted, ENT_QUOTES, 'UTF-8') . '</strong>' : ''],
+            ['label' => '人数', 'valueHtml' => !empty($msg['guests']) ? '<strong>' . (int)$msg['guests'] . '名様</strong>' : ''],
+            ['label' => '内容', 'valueHtml' => $safeMsg],
+        ]);
+        $body = "<p style=\"margin:0 0 12px 0;\">{$typeJa}フォームから新しいメッセージが届きました。</p>" . $infoCard;
         $subjectSuffixParts = array_filter([
             $reservedStore,
             $dateFormatted,
@@ -10954,25 +11107,32 @@ function sendContactNotifications(PDO $pdo, array $msg, bool $isNewsletter): voi
         $subjectDetail = ($msgType === 'RESERVATION' && !empty($subjectSuffixParts))
             ? '（' . implode(' / ', $subjectSuffixParts) . '）'
             : "（{$msg['name']} 様）";
-        $badge = $msgType === 'RESERVATION' ? 'RESERVATION ALERT' : 'CONTACT ALERT';
-        $html = adarshaEmailLayout("新規{$typeJa}", $badge, $body, $smtp['fromAddress']);
+        $badge = $msgType === 'RESERVATION' ? '店舗通知 / オンライン席予約' : '店舗通知 / お問い合わせ';
+        $html = adarshaEmailLayout("新規{$typeJa}", $badge, $body, $smtp['fromAddress'], [
+            'preheader' => "{$typeJa}: {$msg['name']} 様{$subjectDetail}",
+        ]);
         adarshaSendEmail($pdo, $smtp['notifyEmail'], "【アダルサ】{$typeJa}: {$msg['name']} 様{$subjectDetail}", $html, [
             'replyTo' => filter_var($senderEmail, FILTER_VALIDATE_EMAIL) ? $senderEmail : $smtp['replyTo'],
         ]);
     }
     if (!empty($events['contactAutoReply']) && filter_var($senderEmail, FILTER_VALIDATE_EMAIL)) {
-        $summaryRows = '';
-        if ($reservedStore !== '') $summaryRows .= '<tr><td>ご予約店舗</td><td>' . htmlspecialchars($reservedStore, ENT_QUOTES, 'UTF-8') . '</td></tr>';
-        if ($dateFormatted !== '') $summaryRows .= '<tr><td>ご希望日時</td><td>' . htmlspecialchars($dateFormatted, ENT_QUOTES, 'UTF-8') . '</td></tr>';
-        if (!empty($msg['guests'])) $summaryRows .= '<tr><td>人数</td><td>' . (int)$msg['guests'] . '名様</td></tr>';
-        $body = "<p>{$safeName} 様</p>"
-            . "<p>この度はアダルサへ「{$typeJa}」をお送りいただき、誠にありがとうございます。</p>"
-            . '<p>内容を確認のうえ、担当者より折り返しご連絡いたします。お急ぎの場合はお電話にてお問い合わせください。</p>'
-            . ($summaryRows !== '' ? "<div class=\"box\"><table class=\"meta-table\">{$summaryRows}</table></div>" : '')
-            . "<div class=\"box\"><strong>送信内容の控え</strong><br>{$safeMsg}</div>";
-        $badge = $msgType === 'RESERVATION' ? 'RESERVATION RECEIVED' : 'AUTO REPLY';
-        $html = adarshaEmailLayout("{$typeJa}を受け付けました", $badge, $body, $smtp['fromAddress']);
-        adarshaSendEmail($pdo, $senderEmail, "【アダルサ】{$typeJa}を受け付けました", $html);
+        $summaryCard = adarshaEmailInfoTable([
+            ['label' => 'ご予約店舗', 'valueHtml' => $reservedStore !== '' ? '<strong>' . htmlspecialchars($reservedStore, ENT_QUOTES, 'UTF-8') . '</strong>' : ''],
+            ['label' => 'ご希望日時', 'valueHtml' => $dateFormatted !== '' ? '<strong>' . htmlspecialchars($dateFormatted, ENT_QUOTES, 'UTF-8') . '</strong>' : ''],
+            ['label' => 'ご利用人数', 'valueHtml' => !empty($msg['guests']) ? '<strong>' . (int)$msg['guests'] . '名様</strong>' : ''],
+            ['label' => '送信内容', 'valueHtml' => $safeMsg],
+        ]);
+        $body = "<p style=\"margin:0 0 14px 0;font-weight:700;\">{$safeName} 様</p>"
+            . "<p style=\"margin:0 0 12px 0;\">この度はアダルサへ「{$typeJa}」をお送りいただき、誠にありがとうございます。</p>"
+            . '<p style="margin:0 0 16px 0;">内容を確認のうえ、担当者より順次ご連絡いたします。お急ぎの場合は各店舗までお電話にてお問い合わせください。</p>'
+            . $summaryCard;
+        $badge = $msgType === 'RESERVATION' ? '受付確認 / オンライン席予約' : '受付確認 / AUTO REPLY';
+        $html = adarshaEmailLayout("{$typeJa}を受け付けました", $badge, $body, $smtp['fromAddress'], [
+            'preheader' => "{$msg['name']} 様、アダルサにて「{$typeJa}」を受け付けました。",
+        ]);
+        adarshaSendEmail($pdo, $senderEmail, "【アダルサ】{$typeJa}を受け付けました", $html, [
+            'extraHeaders' => ['Auto-Submitted: auto-replied'],
+        ]);
     }
 }
 
@@ -11015,128 +11175,62 @@ function verificationPageUrl(string $token, string $toEmail): string {
 }
 
 function sendAccountVerificationEmail(string $toEmail, string $toName, string $code, string $token): bool {
-    global $cfg, $pdo;
-    if (!filter_var($toEmail, FILTER_VALIDATE_EMAIL) || preg_match('/[\r\n]/', $toEmail . $code . $token)) {
+    global $pdo;
+    if (!filter_var($toEmail, FILTER_VALIDATE_EMAIL) || preg_match('/[\r\n\0]/', $toEmail . $code . $token)) {
         error_log('Adarsha verification mail refused: invalid recipient');
         return false;
     }
 
     $smtp = getSmtpConfig($pdo);
-    if (empty($smtp['events']['verification'])) {
+    if (empty($smtp['enabled']) || empty($smtp['events']['verification'])) {
         return false;
     }
 
     $senderEmail = (string)($smtp['fromAddress'] ?: 'info@adarsha.jp');
-    $senderName = (string)($smtp['fromName'] ?: 'アダルサ (Adarsha)');
-    $replyToEmail = (string)($smtp['replyTo'] ?: $senderEmail);
-    $safeSenderFooter = htmlspecialchars($replyToEmail, ENT_QUOTES, 'UTF-8');
-    $subject = '【アダルサ】確認コード ' . $code;
+    $subject = '【アダルサ】会員登録の確認コード: ' . $code;
     $verifyUrl = verificationPageUrl($token, $toEmail);
     $safeName = htmlspecialchars($toName ?: 'お客様', ENT_QUOTES, 'UTF-8');
+    $safeCode = htmlspecialchars($code, ENT_QUOTES, 'UTF-8');
+    $safeVerifyUrl = htmlspecialchars($verifyUrl, ENT_QUOTES, 'UTF-8');
 
-    $htmlBody = <<<HTML
-<!DOCTYPE html>
-<html lang="ja">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>メールアドレスの確認</title>
-<style>
-  body { margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; background-color: #faf8f5; color: #1f2937; line-height: 1.6; }
-  .email-container { max-width: 560px; margin: 30px auto; background: #ffffff; border-radius: 16px; overflow: hidden; box-shadow: 0 4px 20px rgba(0,0,0,0.06); border: 1px solid #fed7aa; }
-  .header { background: linear-gradient(135deg, #3c1c0d 0%, #8a3516 100%); padding: 28px 24px; text-align: center; color: #ffffff; }
-  .header h1 { margin: 0; font-size: 1.4rem; letter-spacing: 0.05em; font-weight: 800; }
-  .header p { margin: 6px 0 0; font-size: 0.85rem; opacity: 0.9; }
-  .content { padding: 32px 28px; }
-  .greeting { font-size: 1.05rem; font-weight: 700; margin-bottom: 16px; color: #111827; }
-  .lead { font-size: 0.95rem; color: #4b5563; margin-bottom: 24px; }
-  .code-box { background: #fff7ed; border: 2px dashed #f97316; border-radius: 12px; padding: 24px 16px; text-align: center; margin: 24px 0; }
-  .code-label { font-size: 0.8rem; font-weight: 700; color: #c2410c; text-transform: uppercase; letter-spacing: 0.1em; margin-bottom: 8px; }
-  .code-number { font-size: 2.2rem; font-weight: 900; letter-spacing: 0.25em; color: #9a3412; font-family: monospace, Courier, monospace; margin: 4px 0; }
-  .code-expiry { font-size: 0.8rem; color: #6b7280; margin-top: 8px; }
-  .btn-container { text-align: center; margin: 28px 0 16px; }
-  .btn { display: inline-block; background: #b5451b; color: #ffffff !important; text-decoration: none; padding: 13px 32px; border-radius: 9999px; font-weight: 700; font-size: 0.95rem; box-shadow: 0 4px 12px rgba(181,69,27,0.25); }
-  .notice { font-size: 0.78rem; color: #9ca3af; margin-top: 28px; line-height: 1.5; border-top: 1px solid #f3f4f6; padding-top: 16px; }
-  .footer { background: #fdfaf6; padding: 20px 24px; text-align: center; font-size: 0.78rem; color: #6b7280; border-top: 1px solid #fee2e2; }
-</style>
-</head>
-<body>
-<div class="email-container">
-  <div class="header">
-    <h1>アダルサ (ADARSHA)</h1>
-    <p>本格インド・ネパール料理レストラン</p>
-  </div>
-  <div class="content">
-    <div class="greeting">{$safeName} 様</div>
-    <div class="lead">
-      アダルサをご利用いただき、誠にありがとうございます。<br>
-      アカウントの登録・確認を完了するため、下記の確認コードをご入力ください。
-    </div>
+    $bodyHtml = "<p style=\"margin:0 0 14px 0;font-weight:700;\">{$safeName} 様</p>"
+        . '<p style="margin:0 0 18px 0;">アダルサ公式メンバーズクラブにご登録いただき、誠にありがとうございます。<br>ご本人様確認のため、下記の6桁の確認コードを登録画面にご入力ください。</p>'
+        . '<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="width:100%;background-color:#fff8ee;border:2px dashed #e28735;border-radius:12px;margin:20px 0;">'
+        . '<tr><td align="center" style="padding:22px 16px;">'
+        . '<div style="font-size:12px;font-weight:700;color:#b5451b;letter-spacing:0.1em;margin:0 0 8px 0;">メールアドレス確認コード</div>'
+        . "<div style=\"font-size:32px;font-weight:900;letter-spacing:0.25em;color:#7c2d12;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;margin:4px 0;\">{$safeCode}</div>"
+        . '<div style="font-size:12px;color:#6e5a49;margin-top:8px;">有効期限：15分間</div>'
+        . '</td></tr></table>'
+        . adarshaEmailButton('ワンクリックで認証を完了する', $verifyUrl)
+        . '<p style="margin:20px 0 0 0;font-size:12px;line-height:1.7;color:#7a6554;border-top:1px solid #efe6da;padding-top:16px;">'
+        . 'ボタンが開けない場合は、下記のURLをブラウザに貼り付けてください：<br>'
+        . "<a href=\"{$safeVerifyUrl}\" target=\"_blank\" rel=\"noopener noreferrer\" style=\"color:#9e3c16;word-break:break-all;\">{$safeVerifyUrl}</a><br><br>"
+        . '※本メールにお心当たりのない場合は、恐れ入りますがそのまま破棄してください。</p>';
 
-    <div class="code-box">
-      <div class="code-label">メールアドレス確認コード</div>
-      <div class="code-number">{$code}</div>
-      <div class="code-expiry">※有効期限: 15分間</div>
-    </div>
+    $htmlBody = adarshaEmailLayout(
+        'メールアドレスの確認',
+        'メール認証 / VERIFICATION',
+        $bodyHtml,
+        $senderEmail,
+        [
+            'preheader' => "アダルサ会員登録の確認コードは {$code} です（有効期限15分）。",
+            'footerReason' => '本メールはアダルサ（https://adarsha.jp）の会員登録手続きに伴う確認メールです。',
+        ]
+    );
 
-    <div class="btn-container">
-      <a href="{$verifyUrl}" class="btn" target="_blank">ワンクリックで認証する</a>
-    </div>
+    $plainText = "{$toName} 様\n\n"
+        . "アダルサ公式メンバーズクラブにご登録いただきありがとうございます。\n"
+        . "下記の6桁の確認コードをご入力いただくか、確認URLを開いて認証を完了してください。\n\n"
+        . "確認コード: {$code}\n"
+        . "有効期限: 15分間\n\n"
+        . "認証URL: {$verifyUrl}\n\n"
+        . "※本メールにお心当たりがない場合は破棄してください。\n"
+        . "本格インド・ネパール料理 アダルサ (https://adarsha.jp / {$senderEmail})";
 
-    <div class="notice">
-      ※画面に上記6桁の確認コードを直接ご入力いただくか、上記ボタンをクリックして認証を完了してください。<br>
-      URL: <a href="{$verifyUrl}" style="color: #b5451b; word-break: break-all;">{$verifyUrl}</a><br><br>
-      ※本メールにお心当たりがない場合は、恐れ入りますが本メールを破棄してください。
-    </div>
-  </div>
-  <div class="footer">
-    <strong>インド料理レストラン アダルサ (ADARSHA)</strong><br>
-    送信元・お問い合わせ: {$safeSenderFooter}
-  </div>
-</div>
-</body>
-</html>
-HTML;
-
-    $encodedSubject = '=?UTF-8?B?' . base64_encode($subject) . '?=';
-    if (!empty($smtp['enabled']) && $smtp['host'] !== '' && $senderEmail !== '' && ($smtp['password'] !== '' || $smtp['encryption'] === 'none')) {
-        try {
-            smtpSendMessage(
-                (string)$smtp['host'],
-                (int)$smtp['port'],
-                (string)$smtp['username'],
-                (string)$smtp['password'],
-                $senderEmail,
-                $senderName,
-                $toEmail,
-                $encodedSubject,
-                $htmlBody,
-                (string)$smtp['encryption'],
-                $replyToEmail,
-                10
-            );
-            return true;
-        } catch (Throwable $e) {
-            error_log('Adarsha verification SMTP failed: ' . $e->getMessage());
-        }
-    } else {
-        error_log('Adarsha verification SMTP is not configured yet (set password in Admin Restaurant Settings or config)');
-    }
-
-    // PHP mail() fallback when SMTP credentials are not yet configured.
-    $fallbackFrom = trim((string)$cfg('mail_from', 'info@adarsha.jp'));
-    if (!filter_var($fallbackFrom, FILTER_VALIDATE_EMAIL)) $fallbackFrom = 'info@adarsha.jp';
-    $headers = [
-        'MIME-Version: 1.0',
-        'Content-Type: text/html; charset=UTF-8',
-        'From: =?UTF-8?B?' . base64_encode($senderName) . '?= <' . $fallbackFrom . '>',
-        'Reply-To: ' . $replyToEmail,
-    ];
-    $mailSuccess = @mail($toEmail, $encodedSubject, $htmlBody, implode("\r\n", $headers), '-f ' . $fallbackFrom);
-    if (!$mailSuccess) {
-        error_log('Adarsha verification mail() failed for recipient domain ' . substr(strrchr($toEmail, '@') ?: '', 1));
-    }
-    return (bool)$mailSuccess;
+    return adarshaSendEmail($pdo, $toEmail, $subject, $htmlBody, [
+        'text' => $plainText,
+        'timeout' => 10,
+    ]);
 }
 
 function formatCustomerProfile($customer) {

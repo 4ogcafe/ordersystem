@@ -1,7 +1,7 @@
 import type net from 'node:net';
 import { PassThrough, Duplex } from 'node:stream';
 import { describe, expect, it } from 'vitest';
-import { decryptMailSecret, encryptMailSecret, sendSmtpRaw } from '../src/services/mailer.js';
+import { decryptMailSecret, encryptMailSecret, htmlToPlainText, sendSmtpRaw } from '../src/services/mailer.js';
 
 function createMockSmtpSocket(): net.Socket {
   const clientToServer = new PassThrough();
@@ -125,7 +125,75 @@ describe('SMTP mailer & encryption', () => {
     expect(transcript).toContain('RCPT TO:<guest@example.com>');
     expect(bodyBuf).toContain('To: <guest@example.com>');
     expect(bodyBuf).toContain('Reply-To: <reply@adarsha.jp>');
+    expect(bodyBuf).toContain('Content-Type: multipart/alternative;');
+    expect(bodyBuf).toContain('Content-Type: text/plain; charset=UTF-8');
+    expect(bodyBuf).toContain('Content-Type: text/html; charset=UTF-8');
+    expect(bodyBuf).toContain('Content-Language: ja');
+    expect(bodyBuf).toMatch(/Date: .+\+0000/);
     expect(bodyBuf).toContain('.dotline');
     expect(bodyBuf).toContain('<p>こんにちは</p>');
+  });
+
+  it('converts HTML receipts to readable plain text and wraps long HTML lines below 998 bytes', async () => {
+    const html = '<p>田中 様</p><table><tr><td>注文番号</td><td>#042</td></tr></table><a href="https://adarsha.jp/order/status/tok">注文状況を確認する</a>';
+    const plain = htmlToPlainText(html);
+    expect(plain).toContain('田中 様');
+    expect(plain).toContain('注文番号: #042');
+    expect(plain).toContain('注文状況を確認する (https://adarsha.jp/order/status/tok)');
+
+    let captured = '';
+    const socket = createMockSmtpSocket();
+    const { _clientToServer, _serverToClient } = socket as unknown as {
+      _clientToServer: PassThrough;
+      _serverToClient: PassThrough;
+    };
+    let inData = false;
+    let buf = '';
+    _clientToServer.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      while (true) {
+        const idx = buf.indexOf('\r\n');
+        if (idx === -1) break;
+        const line = buf.slice(0, idx);
+        buf = buf.slice(idx + 2);
+        if (inData) {
+          if (line === '.') {
+            inData = false;
+            _serverToClient.write('250 Ok\r\n');
+          } else {
+            captured += line + '\n';
+          }
+          continue;
+        }
+        if (line.startsWith('EHLO ')) _serverToClient.write('250-mock.adarsha.local\r\n250 PIPELINING\r\n');
+        else if (line.startsWith('MAIL FROM:')) _serverToClient.write('250 Ok\r\n');
+        else if (line.startsWith('RCPT TO:')) _serverToClient.write('250 Ok\r\n');
+        else if (line === 'DATA') {
+          inData = true;
+          _serverToClient.write('354 Start mail\r\n');
+        } else if (line === 'QUIT') _serverToClient.write('221 Bye\r\n');
+      }
+    });
+    queueMicrotask(() => _serverToClient.write('220 ready\r\n'));
+
+    const longHtml = `<p>${'あ'.repeat(400)}</p>`.repeat(5);
+    await sendSmtpRaw({
+      host: 'mock.adarsha.local',
+      port: 25,
+      encryption: 'none',
+      username: '',
+      password: '',
+      fromAddress: 'info@adarsha.jp',
+      fromName: 'Adarsha',
+      to: 'guest@example.com',
+      subject: 'Long Line Wrapping Test',
+      html: longHtml,
+      extraHeaders: ['Auto-Submitted: auto-replied'],
+      socket,
+    });
+
+    expect(captured).toContain('Auto-Submitted: auto-replied');
+    const maxLineBytes = Math.max(...captured.split('\n').map((l) => Buffer.byteLength(l, 'utf8')));
+    expect(maxLineBytes).toBeLessThanOrEqual(998);
   });
 });
