@@ -1,5 +1,6 @@
 import { useEffect, useState, useMemo } from 'react';
 import { useParams, Link } from 'react-router-dom';
+import { safeJsonLd } from '../lib/format';
 import { 
   Clock, 
   ArrowLeft, 
@@ -251,8 +252,8 @@ export default function BlogPost() {
       <meta name="geo.position" content="36.1251;139.4188" />
 
       {/* Structured Data Scripts */}
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(blogPostingJsonLd) }} />
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumbJsonLd) }} />
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: safeJsonLd(blogPostingJsonLd) }} />
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: safeJsonLd(breadcrumbJsonLd) }} />
 
       {/* Breadcrumb Navigation Bar */}
       <div style={{ backgroundColor: '#ffffff', borderBottom: '1px solid #e5e7eb', padding: '12px 20px' }}>

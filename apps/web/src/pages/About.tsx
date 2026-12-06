@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Sparkles, Flame, Heart, Quote } from 'lucide-react';
 import { assetUrl, getPublic } from '../lib/api';
+import { safeJsonLd } from '../lib/format';
 import EmphasisText from '../components/EmphasisText';
 import SafeImage from '../components/SafeImage';
 
@@ -52,7 +53,7 @@ export default function About() {
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{
-          __html: JSON.stringify({
+          __html: safeJsonLd({
             '@context': 'https://schema.org',
             '@type': 'BreadcrumbList',
             'itemListElement': [
@@ -75,7 +76,7 @@ export default function About() {
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{
-          __html: JSON.stringify({
+          __html: safeJsonLd({
             '@context': 'https://schema.org',
             '@type': 'AboutPage',
             '@id': 'https://adarsha.jp/about#webpage',

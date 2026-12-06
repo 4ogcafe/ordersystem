@@ -36,3 +36,6 @@ export const amountDue = (order: { total: number; grandTotal?: number | null; ta
 
 /** "K7MP2QXA" → "K7MP-2QXA", easier to read out at the counter. */
 export const formatMemberCode = (code: string) => `${code.slice(0, 4)}-${code.slice(4)}`;
+
+/** Escapes `<` so JSON-LD inside `<script type="application/ld+json">` cannot close the script element. */
+export const safeJsonLd = (data: unknown) => JSON.stringify(data).replace(/</g, '\\u003c');

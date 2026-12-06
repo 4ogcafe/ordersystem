@@ -3,7 +3,7 @@ import { useParams } from 'react-router-dom';
 import { ChevronUp } from 'lucide-react';
 import { assetUrl, getPublic } from '../lib/api';
 import { useCart } from '../lib/cart-context';
-import { yen } from '../lib/format';
+import { yen, safeJsonLd } from '../lib/format';
 import { checkMenuTypeOrderAllowed, evaluateOrderTiming } from '../lib/order-timing';
 import { DEFAULT_STORE_LOCATIONS, getSavedOrderStoreId, saveOrderStoreId, type StoreLocation } from '../lib/stores';
 import OrderButtons, { type OrderableItem } from '../components/order/OrderButtons';
@@ -363,7 +363,7 @@ export default function Menu() {
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{
-          __html: JSON.stringify({
+          __html: safeJsonLd({
             '@context': 'https://schema.org',
             '@type': 'BreadcrumbList',
             'itemListElement': [
@@ -386,7 +386,7 @@ export default function Menu() {
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{
-          __html: JSON.stringify({
+          __html: safeJsonLd({
             '@context': 'https://schema.org',
             '@type': 'Menu',
             '@id': `${canonicalUrl}#menu`,

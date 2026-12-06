@@ -2,6 +2,7 @@ import { useEffect, useState, useMemo } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Clock, Search, ArrowRight, BookOpen, Sparkles, ChefHat, MapPin } from 'lucide-react';
 import { assetUrl, getPublic } from '../lib/api';
+import { safeJsonLd } from '../lib/format';
 import SafeImage from '../components/SafeImage';
 
 interface BlogPostSummary {
@@ -154,8 +155,8 @@ export default function Blog() {
       <meta property="og:image" content="https://adarsha.jp/uploads/site-logo-01.webp" />
 
       {/* Structured Data for Generative AI & Google Rich Snippets */}
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(blogJsonLd) }} />
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumbJsonLd) }} />
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: safeJsonLd(blogJsonLd) }} />
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: safeJsonLd(breadcrumbJsonLd) }} />
 
       {/* Hero Header */}
       <section style={{

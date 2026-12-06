@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { toast } from 'react-hot-toast';
 import { Phone, Mail, Globe, Clock, PartyPopper, Send, CheckCircle2, ArrowRight } from 'lucide-react';
 import { apiFetch, errorMessage, getPublic } from '../lib/api';
+import { safeJsonLd } from '../lib/format';
 import { DEFAULT_STORE_LOCATIONS, type StoreLocation } from '../lib/stores';
 import StoreReviewLinks from '../components/StoreReviewLinks';
 import { useCustomer } from '../lib/customer-context';
@@ -203,7 +204,7 @@ export default function Contact() {
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{
-          __html: JSON.stringify({
+          __html: safeJsonLd({
             '@context': 'https://schema.org',
             '@type': 'BreadcrumbList',
             'itemListElement': [
@@ -226,7 +227,7 @@ export default function Contact() {
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{
-          __html: JSON.stringify({
+          __html: safeJsonLd({
             '@context': 'https://schema.org',
             '@type': 'ContactPage',
             '@id': 'https://adarsha.jp/contact#webpage',
