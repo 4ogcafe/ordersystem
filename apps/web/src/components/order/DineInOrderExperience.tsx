@@ -1344,8 +1344,11 @@ export default function DineInOrderExperience({
                     <img
                       src={assetUrl(item.imageUrl)}
                       alt=""
-                      className="dio-item-thumb"
+                      className="dio-item-thumb adarsha-protected-img"
                       loading="lazy"
+                      draggable={false}
+                      onContextMenu={(e) => e.preventDefault()}
+                      onDragStart={(e) => e.preventDefault()}
                       onError={() => {
                         setFailedImages(prev => {
                           const next = new Set(prev);
@@ -2151,7 +2154,10 @@ export default function DineInOrderExperience({
                       <img
                         src={itemImage}
                         alt={customizingItem.nameJa || customizingItem.nameEn}
-                        className="dio-cust-hero-img"
+                        className="dio-cust-hero-img adarsha-protected-img"
+                        draggable={false}
+                        onContextMenu={(e) => e.preventDefault()}
+                        onDragStart={(e) => e.preventDefault()}
                         onError={() => setCustImgError(true)}
                       />
                     </div>

@@ -1,6 +1,7 @@
 import express from 'express';
 import { z } from 'zod';
 import { notFound } from '../lib/errors.js';
+import { logger } from '../lib/logger.js';
 import { prisma } from '../lib/prisma.js';
 import { idParam, optionalNumber, optionalText } from '../lib/schemas.js';
 import { requireAdmin } from '../middleware/auth.js';
@@ -107,7 +108,7 @@ router.post('/', contactLimiter, async (req, res) => {
       guests: input.guests ?? null,
     },
     isNewsletter,
-  ).catch(() => undefined);
+  ).catch((err) => logger.warn({ err }, 'Contact/reservation mail notify failed'));
   res.status(201).json({ success: true, id: message.id });
 });
 

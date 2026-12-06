@@ -1378,3 +1378,19 @@ body.scroll-locked {
     transform: none;
   }
 }
+
+/* Disable browser drag / long-press save sheet on site & food images without blocking clicks */
+@media screen {
+  img:not([data-allow-save="true"]),
+  .adarsha-protected-img,
+  .dio-item-thumb-wrap,
+  .dio-cust-hero-img-wrap {
+    -webkit-user-drag: none;
+    -khtml-user-drag: none;
+    -moz-user-drag: none;
+    user-drag: none;
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}

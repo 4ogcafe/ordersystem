@@ -1,4 +1,4 @@
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { BrowserRouter as Router, Routes, Route, useLocation } from 'react-router-dom';
 import { Toaster } from 'react-hot-toast';
 import Navbar from './components/Navbar';
@@ -116,6 +116,31 @@ function AppContent() {
 }
 
 function App() {
+  useEffect(() => {
+    const protectedSelector = 'img, .adarsha-protected-img, .dio-item-thumb-wrap, .dio-cust-hero-img-wrap, .newsletter-story-bg';
+    const isProtectedImageTarget = (target: EventTarget | null): boolean => {
+      if (!(target instanceof Element)) return false;
+      if (target.closest('[data-allow-save="true"]')) return false;
+      return Boolean(target.closest(protectedSelector));
+    };
+    const handleContextMenu = (e: MouseEvent) => {
+      if (isProtectedImageTarget(e.target)) {
+        e.preventDefault();
+      }
+    };
+    const handleDragStart = (e: DragEvent) => {
+      if (isProtectedImageTarget(e.target)) {
+        e.preventDefault();
+      }
+    };
+    document.addEventListener('contextmenu', handleContextMenu);
+    document.addEventListener('dragstart', handleDragStart);
+    return () => {
+      document.removeEventListener('contextmenu', handleContextMenu);
+      document.removeEventListener('dragstart', handleDragStart);
+    };
+  }, []);
+
   return (
     <Router>
       <ScrollToTop />

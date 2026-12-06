@@ -633,45 +633,82 @@ export async function notifyContactSubmission(
   }
 
   const typeLabels: Record<string, string> = {
-    RESERVATION: 'お席のご予約',
+    RESERVATION: 'オンライン席予約',
     CATERING: 'ケータリングのご相談',
     FEEDBACK: 'ご意見・ご感想',
     GENERAL: 'お問い合わせ',
   };
   const typeJa = typeLabels[msg.type] || 'お問い合わせ';
   const msgHtml = escapeHtml(msg.message).replace(/\n/g, '<br>');
+  const storeMatch = msg.message.match(/【ご予約希望店舗:\s*([^】]+)】/);
+  const reservedStore = storeMatch ? storeMatch[1].trim() : '';
+  const dateFormatted = msg.date
+    ? msg.date.toLocaleString('ja-JP', {
+        timeZone: 'Asia/Tokyo',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+    : '';
 
   if (smtp.events.contactAlert && isValidEmail(smtp.notifyEmail)) {
-    const dateRow = msg.date ? `<tr><td>希望日時</td><td>${escapeHtml(msg.date.toISOString())}</td></tr>` : '';
-    const guestsRow = msg.guests ? `<tr><td>人数</td><td>${msg.guests}名</td></tr>` : '';
+    const storeRow = reservedStore ? `<tr><td>予約店舗</td><td><strong>${escapeHtml(reservedStore)}</strong></td></tr>` : '';
+    const dateRow = dateFormatted ? `<tr><td>希望日時</td><td><strong>${escapeHtml(dateFormatted)}</strong></td></tr>` : '';
+    const guestsRow = msg.guests ? `<tr><td>人数</td><td><strong>${msg.guests}名様</strong></td></tr>` : '';
     const phoneRow = msg.phone ? `<tr><td>お電話</td><td>${escapeHtml(msg.phone)}</td></tr>` : '';
     const body = `<p>${escapeHtml(typeJa)}フォームから新しいメッセージが届きました。</p>
       <div class="box"><table class="meta-table">
         <tr><td>種別</td><td><strong>${escapeHtml(typeJa)}</strong></td></tr>
+        ${storeRow}
         <tr><td>お名前</td><td>${escapeHtml(msg.name)}</td></tr>
         <tr><td>メール</td><td>${escapeHtml(msg.email)}</td></tr>
         ${phoneRow}${dateRow}${guestsRow}
         <tr><td>内容</td><td>${msgHtml}</td></tr>
       </table></div>`;
+    const subjectDetail =
+      msg.type === 'RESERVATION' && (reservedStore || dateFormatted || msg.guests)
+        ? `（${[reservedStore, dateFormatted, msg.guests ? `${msg.guests}名` : ''].filter(Boolean).join(' / ')}）`
+        : `（${msg.name} 様）`;
     await sendMail({
       to: smtp.notifyEmail,
-      subject: `【アダルサ】新規${typeJa}（${msg.name} 様）`,
-      html: buildEmailLayout(`新規${typeJa}`, 'CONTACT ALERT', body, smtp.fromAddress),
+      subject: `【アダルサ】${typeJa}: ${msg.name} 様${subjectDetail}`,
+      html: buildEmailLayout(`新規${typeJa}`, msg.type === 'RESERVATION' ? 'RESERVATION ALERT' : 'CONTACT ALERT', body, smtp.fromAddress),
       replyTo: isValidEmail(msg.email) ? msg.email : smtp.replyTo,
     });
   }
 
   if (smtp.events.contactAutoReply && isValidEmail(msg.email)) {
+    const summaryRows = [
+      reservedStore ? `<tr><td>ご予約店舗</td><td>${escapeHtml(reservedStore)}</td></tr>` : '',
+      dateFormatted ? `<tr><td>ご希望日時</td><td>${escapeHtml(dateFormatted)}</td></tr>` : '',
+      msg.guests ? `<tr><td>人数</td><td>${msg.guests}名様</td></tr>` : '',
+    ]
+      .filter(Boolean)
+      .join('');
     const body = `<p>${escapeHtml(msg.name)} 様</p>
       <p>この度はアダルサへ「${escapeHtml(typeJa)}」をお送りいただき、誠にありがとうございます。</p>
       <p>内容を確認のうえ、担当者より折り返しご連絡いたします。お急ぎの場合はお電話にてお問い合わせください。</p>
+      ${summaryRows ? `<div class="box"><table class="meta-table">${summaryRows}</table></div>` : ''}
       <div class="box"><strong>送信内容の控え</strong><br>${msgHtml}</div>`;
     await sendMail({
       to: msg.email,
       subject: `【アダルサ】${typeJa}を受け付けました`,
-      html: buildEmailLayout(`${typeJa}を受け付けました`, 'AUTO REPLY', body, smtp.fromAddress),
+      html: buildEmailLayout(`${typeJa}を受け付けました`, msg.type === 'RESERVATION' ? 'RESERVATION RECEIVED' : 'AUTO REPLY', body, smtp.fromAddress),
     });
   }
+}
+
+function formatDeliveryAddress(addr: unknown): string {
+  if (!addr) return '';
+  if (typeof addr === 'string') return addr.trim();
+  if (typeof addr !== 'object') return '';
+  const a = addr as Record<string, unknown>;
+  return [a.postalCode ? `〒${String(a.postalCode)}` : '', a.prefecture, a.city, a.line1, a.building]
+    .map((v) => String(v ?? '').trim())
+    .filter(Boolean)
+    .join(' ');
 }
 
 export async function notifyNewOrderEmails(order: {
@@ -685,6 +722,7 @@ export async function notifyNewOrderEmails(order: {
   pickupAt: Date;
   storeName?: string | null;
   tableNumber?: string | null;
+  deliveryAddress?: unknown;
   grandTotal: number;
   items: Array<{ nameEn?: string; nameJa?: string | null; quantity: number; lineTotal: number }>;
 }): Promise<void> {
@@ -701,6 +739,8 @@ export async function notifyNewOrderEmails(order: {
   const storeName = order.storeName?.trim() || 'アダルサ';
   const grandTotal = order.grandTotal.toLocaleString('ja-JP');
   const timeStr = order.pickupAt.toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' });
+  const deliveryAddrText = order.fulfillment === 'DELIVERY' ? formatDeliveryAddress(order.deliveryAddress) : '';
+  const deliveryAddrRow = deliveryAddrText ? `<tr><td>お届け先</td><td>${escapeHtml(deliveryAddrText)}</td></tr>` : '';
   const itemsRows = order.items
     .map(
       (line) =>
@@ -719,6 +759,7 @@ export async function notifyNewOrderEmails(order: {
         <tr><td>お名前</td><td>${escapeHtml(order.customerName)}</td></tr>
         <tr><td>お電話</td><td>${escapeHtml(order.phone)}</td></tr>
         <tr><td>希望日時</td><td>${escapeHtml(timeStr)}</td></tr>
+        ${deliveryAddrRow}
         <tr><td>合計金額</td><td><strong style="color:#b5451b;font-size:17px;">¥${grandTotal}</strong></td></tr>
         ${noteRow}
       </table></div>
@@ -740,6 +781,7 @@ export async function notifyNewOrderEmails(order: {
         <tr><td>受取方法</td><td>${escapeHtml(fulfillJa)}</td></tr>
         <tr><td>店舗</td><td>${escapeHtml(storeName)}</td></tr>
         <tr><td>予定日時</td><td>${escapeHtml(timeStr)}</td></tr>
+        ${deliveryAddrRow}
         <tr><td>お支払い合計</td><td><strong style="color:#b5451b;font-size:17px;">¥${grandTotal}</strong></td></tr>
       </table></div>
       ${itemsRows ? `<div class="box"><table class="meta-table">${itemsRows}</table></div>` : ''}

@@ -116,11 +116,12 @@ foreach ($configCandidates as $candidate) {
 }
 
 // Mirror bootstrap credentials from config.php into getenv/$_ENV (Hostinger often has no shell env).
-foreach (['admin_bootstrap_email' => 'ADMIN_BOOTSTRAP_EMAIL', 'admin_bootstrap_password' => 'ADMIN_BOOTSTRAP_PASSWORD'] as $cfgKey => $envKey) {
+foreach (['admin_bootstrap_email' => 'ADMIN_BOOTSTRAP_EMAIL', 'admin_bootstrap_password' => 'ADMIN_BOOTSTRAP_PASSWORD', 'admin_bootstrap_enabled' => 'ADMIN_BOOTSTRAP_ENABLED'] as $cfgKey => $envKey) {
     if (empty($config[$cfgKey])) continue;
+    $cfgVal = is_bool($config[$cfgKey]) ? ($config[$cfgKey] ? 'true' : 'false') : (string)$config[$cfgKey];
     if (getenv($envKey) === false || getenv($envKey) === '') {
-        putenv($envKey . '=' . $config[$cfgKey]);
-        $_ENV[$envKey] = $config[$cfgKey];
+        putenv($envKey . '=' . $cfgVal);
+        $_ENV[$envKey] = $cfgVal;
     }
 }
 
@@ -155,7 +156,7 @@ foreach ($envCandidatePaths as $envPath) {
         $envMap[$ek] = $ev;
     }
     // Always surface bootstrap / mail secrets so live recovery works even when JWT is already set.
-    foreach (['ADMIN_BOOTSTRAP_EMAIL', 'ADMIN_BOOTSTRAP_PASSWORD', 'MAIL_USERNAME', 'MAIL_PASSWORD', 'MAIL_HOST', 'MAIL_PORT', 'MAIL_ENCRYPTION', 'MAIL_FROM_ADDRESS', 'MAIL_FROM_NAME', 'MAIL_NOTIFY_ADDRESS'] as $bootstrapKey) {
+    foreach (['ADMIN_BOOTSTRAP_EMAIL', 'ADMIN_BOOTSTRAP_PASSWORD', 'ADMIN_BOOTSTRAP_ENABLED', 'MAIL_USERNAME', 'MAIL_PASSWORD', 'MAIL_HOST', 'MAIL_PORT', 'MAIL_ENCRYPTION', 'MAIL_FROM_ADDRESS', 'MAIL_FROM_NAME', 'MAIL_NOTIFY_ADDRESS'] as $bootstrapKey) {
         if (empty($envMap[$bootstrapKey])) continue;
         if (getenv($bootstrapKey) === false || getenv($bootstrapKey) === '') {
             putenv($bootstrapKey . '=' . $envMap[$bootstrapKey]);
@@ -214,7 +215,7 @@ foreach ($envCandidatePaths as $envPath) {
 $outsideConfig = dirname(__DIR__, 2) . '/adarsha-config.php';
 if (!empty($config['db_pass']) && !empty($config['jwt_secret']) && !is_file($outsideConfig)) {
     $persistConfig = $config;
-    unset($persistConfig['admin_bootstrap_email'], $persistConfig['admin_bootstrap_password']);
+    unset($persistConfig['admin_bootstrap_email'], $persistConfig['admin_bootstrap_password'], $persistConfig['admin_bootstrap_enabled']);
     if (@file_put_contents($outsideConfig, "<?php\n// Auto-persisted outside web root for secure deployment\nreturn " . var_export($persistConfig, true) . ";\n") !== false) {
         @chmod($outsideConfig, 0600);
     }
@@ -7711,7 +7712,17 @@ if ($method === 'POST' && ($subPath === '/contact' || $subPath === '/contact/'))
     $phone = trim($input['phone'] ?? '');
     $type = strtoupper(trim($input['type'] ?? 'GENERAL'));
     $message = trim($input['message'] ?? '');
-    $date = !empty($input['date']) ? $input['date'] : null;
+    $rawDate = !empty($input['date']) ? trim((string)$input['date']) : '';
+    $date = null;
+    if ($rawDate !== '') {
+        try {
+            $dt = new DateTime($rawDate, new DateTimeZone('Asia/Tokyo'));
+            $dt->setTimezone(new DateTimeZone('Asia/Tokyo'));
+            $date = $dt->format('Y-m-d H:i:s');
+        } catch (Throwable $e) {
+            $date = null;
+        }
+    }
     $guests = !empty($input['guests']) ? (int)$input['guests'] : null;
 
     // Honeypot spam check
@@ -10808,6 +10819,21 @@ function sendNewOrderNotifications(PDO $pdo, array $order): void {
         $itemsRows .= "<tr><td>{$itemName} × {$qty}</td><td style=\"text-align:right;font-weight:700;\">¥{$lineTotal}</td></tr>";
     }
     $noteSafe = nl2br(htmlspecialchars((string)($order['note'] ?? ''), ENT_QUOTES, 'UTF-8'));
+    $deliveryAddrText = '';
+    if (($order['fulfillment'] ?? '') === 'DELIVERY' && !empty($order['deliveryAddress'])) {
+        $da = is_string($order['deliveryAddress']) ? json_decode($order['deliveryAddress'], true) : $order['deliveryAddress'];
+        if (is_array($da)) {
+            $parts = [];
+            if (!empty($da['postalCode'])) $parts[] = '〒' . trim((string)$da['postalCode']);
+            foreach (['prefecture', 'city', 'line1', 'building'] as $dk) {
+                if (!empty($da[$dk])) $parts[] = trim((string)$da[$dk]);
+            }
+            $deliveryAddrText = trim(implode(' ', $parts));
+        } elseif (is_string($order['deliveryAddress'])) {
+            $deliveryAddrText = trim($order['deliveryAddress']);
+        }
+    }
+    $deliveryAddrRow = $deliveryAddrText !== '' ? '<tr><td>お届け先</td><td>' . htmlspecialchars($deliveryAddrText, ENT_QUOTES, 'UTF-8') . '</td></tr>' : '';
 
     if (!empty($events['newOrderRestaurant']) && filter_var($smtp['notifyEmail'], FILTER_VALIDATE_EMAIL)) {
         $adminBody = '<p>新しいオンライン注文が入りました。</p>'
@@ -10818,6 +10844,7 @@ function sendNewOrderNotifications(PDO $pdo, array $order): void {
             . "<tr><td>お名前</td><td>{$custName}</td></tr>"
             . "<tr><td>お電話</td><td>{$custPhone}</td></tr>"
             . ($pickupTime !== '' ? "<tr><td>希望日時</td><td>{$pickupTime}</td></tr>" : '')
+            . $deliveryAddrRow
             . "<tr><td>合計金額</td><td><strong style=\"color:#b5451b;font-size:17px;\">¥{$grandTotal}</strong></td></tr>"
             . ($noteSafe !== '' ? "<tr><td>備考</td><td>{$noteSafe}</td></tr>" : '')
             . '</table></div>'
@@ -10837,6 +10864,7 @@ function sendNewOrderNotifications(PDO $pdo, array $order): void {
             . "<tr><td>受取方法</td><td>" . htmlspecialchars($fulfillJa, ENT_QUOTES, 'UTF-8') . "</td></tr>"
             . "<tr><td>店舗</td><td>" . htmlspecialchars($storeName, ENT_QUOTES, 'UTF-8') . "</td></tr>"
             . ($pickupTime !== '' ? "<tr><td>予定日時</td><td>{$pickupTime}</td></tr>" : '')
+            . $deliveryAddrRow
             . "<tr><td>お支払い合計</td><td><strong style=\"color:#b5451b;font-size:17px;\">¥{$grandTotal}</strong></td></tr>"
             . '</table></div>'
             . ($itemsRows !== '' ? "<div class=\"box\"><table class=\"meta-table\">{$itemsRows}</table></div>" : '')
@@ -10887,31 +10915,64 @@ function sendContactNotifications(PDO $pdo, array $msg, bool $isNewsletter): voi
         return;
     }
 
-    $typeLabels = ['RESERVATION' => 'お席のご予約', 'CATERING' => 'ケータリングのご相談', 'FEEDBACK' => 'ご意見・ご感想', 'GENERAL' => 'お問い合わせ'];
-    $typeJa = $typeLabels[(string)($msg['type'] ?? 'GENERAL')] ?? 'お問い合わせ';
+    $msgType = (string)($msg['type'] ?? 'GENERAL');
+    $typeLabels = ['RESERVATION' => 'オンライン席予約', 'CATERING' => 'ケータリングのご相談', 'FEEDBACK' => 'ご意見・ご感想', 'GENERAL' => 'お問い合わせ'];
+    $typeJa = $typeLabels[$msgType] ?? 'お問い合わせ';
+    $reservedStore = '';
+    if (preg_match('/【ご予約希望店舗:\s*([^】]+)】/u', (string)($msg['message'] ?? ''), $sm)) {
+        $reservedStore = trim($sm[1]);
+    }
+    $dateFormatted = '';
+    if (!empty($msg['date'])) {
+        try {
+            $dt = new DateTime((string)$msg['date'], new DateTimeZone('Asia/Tokyo'));
+            $dt->setTimezone(new DateTimeZone('Asia/Tokyo'));
+            $dateFormatted = $dt->format('Y/m/d H:i');
+        } catch (Throwable $e) {
+            $dateFormatted = (string)$msg['date'];
+        }
+    }
+
     if (!empty($events['contactAlert']) && filter_var($smtp['notifyEmail'], FILTER_VALIDATE_EMAIL)) {
-        $dateLine = !empty($msg['date']) ? '<tr><td>希望日時</td><td>' . htmlspecialchars((string)$msg['date'], ENT_QUOTES, 'UTF-8') . '</td></tr>' : '';
-        $guestsLine = !empty($msg['guests']) ? '<tr><td>人数</td><td>' . (int)$msg['guests'] . '名</td></tr>' : '';
+        $storeRow = $reservedStore !== '' ? '<tr><td>予約店舗</td><td><strong>' . htmlspecialchars($reservedStore, ENT_QUOTES, 'UTF-8') . '</strong></td></tr>' : '';
+        $dateLine = $dateFormatted !== '' ? '<tr><td>希望日時</td><td><strong>' . htmlspecialchars($dateFormatted, ENT_QUOTES, 'UTF-8') . '</strong></td></tr>' : '';
+        $guestsLine = !empty($msg['guests']) ? '<tr><td>人数</td><td><strong>' . (int)$msg['guests'] . '名様</strong></td></tr>' : '';
         $body = "<p>{$typeJa}フォームから新しいメッセージが届きました。</p>"
             . '<div class="box"><table class="meta-table">'
             . "<tr><td>種別</td><td><strong>{$typeJa}</strong></td></tr>"
+            . $storeRow
             . "<tr><td>お名前</td><td>{$safeName}</td></tr>"
             . "<tr><td>メール</td><td>{$safeEmail}</td></tr>"
             . ($safePhone !== '' ? "<tr><td>お電話</td><td>{$safePhone}</td></tr>" : '')
             . $dateLine . $guestsLine
             . "<tr><td>内容</td><td>{$safeMsg}</td></tr>"
             . '</table></div>';
-        $html = adarshaEmailLayout("新規{$typeJa}", 'CONTACT ALERT', $body, $smtp['fromAddress']);
-        adarshaSendEmail($pdo, $smtp['notifyEmail'], "【アダルサ】新規{$typeJa}（{$msg['name']} 様）", $html, [
+        $subjectSuffixParts = array_filter([
+            $reservedStore,
+            $dateFormatted,
+            !empty($msg['guests']) ? ((int)$msg['guests'] . '名') : '',
+        ]);
+        $subjectDetail = ($msgType === 'RESERVATION' && !empty($subjectSuffixParts))
+            ? '（' . implode(' / ', $subjectSuffixParts) . '）'
+            : "（{$msg['name']} 様）";
+        $badge = $msgType === 'RESERVATION' ? 'RESERVATION ALERT' : 'CONTACT ALERT';
+        $html = adarshaEmailLayout("新規{$typeJa}", $badge, $body, $smtp['fromAddress']);
+        adarshaSendEmail($pdo, $smtp['notifyEmail'], "【アダルサ】{$typeJa}: {$msg['name']} 様{$subjectDetail}", $html, [
             'replyTo' => filter_var($senderEmail, FILTER_VALIDATE_EMAIL) ? $senderEmail : $smtp['replyTo'],
         ]);
     }
     if (!empty($events['contactAutoReply']) && filter_var($senderEmail, FILTER_VALIDATE_EMAIL)) {
+        $summaryRows = '';
+        if ($reservedStore !== '') $summaryRows .= '<tr><td>ご予約店舗</td><td>' . htmlspecialchars($reservedStore, ENT_QUOTES, 'UTF-8') . '</td></tr>';
+        if ($dateFormatted !== '') $summaryRows .= '<tr><td>ご希望日時</td><td>' . htmlspecialchars($dateFormatted, ENT_QUOTES, 'UTF-8') . '</td></tr>';
+        if (!empty($msg['guests'])) $summaryRows .= '<tr><td>人数</td><td>' . (int)$msg['guests'] . '名様</td></tr>';
         $body = "<p>{$safeName} 様</p>"
             . "<p>この度はアダルサへ「{$typeJa}」をお送りいただき、誠にありがとうございます。</p>"
             . '<p>内容を確認のうえ、担当者より折り返しご連絡いたします。お急ぎの場合はお電話にてお問い合わせください。</p>'
+            . ($summaryRows !== '' ? "<div class=\"box\"><table class=\"meta-table\">{$summaryRows}</table></div>" : '')
             . "<div class=\"box\"><strong>送信内容の控え</strong><br>{$safeMsg}</div>";
-        $html = adarshaEmailLayout("{$typeJa}を受け付けました", 'AUTO REPLY', $body, $smtp['fromAddress']);
+        $badge = $msgType === 'RESERVATION' ? 'RESERVATION RECEIVED' : 'AUTO REPLY';
+        $html = adarshaEmailLayout("{$typeJa}を受け付けました", $badge, $body, $smtp['fromAddress']);
         adarshaSendEmail($pdo, $senderEmail, "【アダルサ】{$typeJa}を受け付けました", $html);
     }
 }

@@ -296,7 +296,7 @@ export default function ReservationModal({
           email: email.trim(),
           phone: phone.trim(),
           type: 'RESERVATION',
-          date: `${date}T${time}:00`,
+          date: `${date}T${time}:00+09:00`,
           guests: parseInt(guests, 10) || 2,
           message: combinedMessage,
         }),

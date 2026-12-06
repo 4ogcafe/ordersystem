@@ -3,6 +3,7 @@ import express from 'express';
 import { z } from 'zod';
 import { config } from '../config.js';
 import { AppError, notFound } from '../lib/errors.js';
+import { logger } from '../lib/logger.js';
 import { dietaryAlert } from '../lib/customer-profile.js';
 import { earnedPoints, loyaltyConfig } from '../lib/loyalty.js';
 import { FULFILLMENTS, deliveryAddressSchema, fulfillmentOptions, isEnabled, isInDeliveryArea, pausedUntil, slotsFor } from '../lib/fulfillment.js';
@@ -591,6 +592,7 @@ router.post('/', orderLimiter, optionalCustomer, async (req, res) => {
     pickupAt,
     storeName: resolvedStore?.name ?? null,
     tableNumber: tableNumber || null,
+    deliveryAddress: isDelivery ? (input.deliveryAddress ?? null) : null,
     grandTotal: breakdown.grandTotal,
     items: lines.map((line) => ({
       nameEn: line.nameEn,
@@ -598,7 +600,7 @@ router.post('/', orderLimiter, optionalCustomer, async (req, res) => {
       quantity: line.quantity,
       lineTotal: line.lineTotal,
     })),
-  }).catch(() => undefined);
+  }).catch((err) => logger.warn({ err }, 'New order mail notify failed'));
 
   res.status(201).json({
     token,
@@ -1001,7 +1003,7 @@ router.patch('/:id/status', requireKitchen, async (req, res) => {
       token: typeof before.token === 'string' ? before.token : null,
       customerName: typeof before.customerName === 'string' ? before.customerName : null,
       email: typeof before.email === 'string' ? before.email : null,
-    }).catch(() => undefined);
+    }).catch((err) => logger.warn({ err }, 'Order ready mail notify failed'));
   }
 
   await prisma.auditLog.create({
