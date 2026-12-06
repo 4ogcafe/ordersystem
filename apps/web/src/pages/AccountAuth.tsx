@@ -232,14 +232,16 @@ export default function AccountAuth({ mode }: { mode: 'login' | 'register' | 've
     setInfoMsg('');
     setSubmitting(true);
     try {
-      const body = isRegister ? { ...form, rememberMe } : { email: form.email, password: form.password, rememberMe };
+      const body = isRegister
+        ? { name: form.name.trim(), email: form.email.trim(), phone: form.phone.trim(), password: form.password, rememberMe }
+        : { email: form.email.trim(), password: form.password, rememberMe };
       const res = await apiFetch(`/api/v1/customers/${isRegister ? 'register' : 'login'}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
 
       if (!res.ok) {
         if (data?.requiresVerification) {
@@ -295,7 +297,7 @@ export default function AccountAuth({ mode }: { mode: 'login' | 'register' | 've
         body: JSON.stringify({ email: verifyingEmail, code: verificationCode.trim(), rememberMe }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setError(data?.error?.message || '確認コードが正しくありません。再度ご確認ください。');
         return;
@@ -325,7 +327,7 @@ export default function AccountAuth({ mode }: { mode: 'login' | 'register' | 've
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: verifyingEmail }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         setInfoMsg(data.message || '新しい確認コードをメールに再送信しました。');
         setResendCooldown(60);

@@ -8,7 +8,7 @@ import {
 } from 'lucide-react';
 import type { Fulfillment } from './fulfillment';
 import { apiFetch, assetUrl, clearPublicCache, errorMessage, getPublic } from '../../lib/api';
-import { yen } from '../../lib/format';
+import { toHalfWidth, yen } from '../../lib/format';
 import { type StoreLocation } from '../../lib/stores';
 import { useCustomer } from '../../lib/customer-context';
 import { setCustomerSession } from '../../lib/auth-storage';
@@ -387,7 +387,7 @@ export default function DineInOrderExperience({
         body: JSON.stringify(body),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
 
       if (!res.ok) {
         if (data?.requiresVerification) {
@@ -448,7 +448,7 @@ export default function DineInOrderExperience({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: authVerifyingEmail, code: authVerificationCode.trim() }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setAuthError(data?.error?.message || (lang === 'ja' ? '確認コードが正しくありません。再度ご確認ください。' : 'Invalid code. Please try again.'));
         return;
@@ -481,7 +481,7 @@ export default function DineInOrderExperience({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: authVerifyingEmail }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         toast.success(lang === 'ja' ? '新しい確認コードをメールに再送信しました。' : 'New code sent to your email.');
         setAuthResendCooldown(60);
@@ -2850,7 +2850,7 @@ export default function DineInOrderExperience({
                             <input
                               type="tel"
                               value={authPhone}
-                              onChange={e => setAuthPhone(e.target.value)}
+                              onChange={e => setAuthPhone(toHalfWidth(e.target.value))}
                               placeholder="090-1234-5678"
                               style={{
                                 width: '100%',

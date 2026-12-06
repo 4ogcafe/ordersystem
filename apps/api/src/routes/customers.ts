@@ -15,7 +15,7 @@ import { rateLimit } from '../middleware/rateLimit.js';
 import { offerAlreadyUsed, pricingSummary } from '../services/order-pricing.js';
 import { changePoints } from '../services/points.js';
 import { loadSettings } from '../services/settings-store.js';
-import { stampCardFor } from '../services/stamps.js';
+import { stampCardFor, memberCodeFor } from '../services/stamps.js';
 import { stampConfig } from '../lib/stamps.js';
 import { stampEvents } from '../lib/stamp-events.js';
 import { notifyMemberWelcome } from '../services/mailer.js';
@@ -30,9 +30,24 @@ const ORDER_HISTORY_LIMIT = 100;
 const POINT_HISTORY_LIMIT = 100;
 const ADMIN_LIST_LIMIT = 500;
 
-const email = z.email().max(254).transform((value) => value.trim().toLowerCase());
+const normalizePhoneInput = (value: unknown) => {
+  if (typeof value !== 'string') return value;
+  return value
+    .replace(/[！-～]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    .replace(/[ー―−]/g, '-')
+    .replace(/\u3000/g, ' ')
+    .trim();
+};
+
+const email = z.preprocess(
+  (value) => (typeof value === 'string' ? value.trim().toLowerCase() : value),
+  z.email('有効なメールアドレスを入力してください').max(254),
+);
 const password = z.string().min(MIN_PASSWORD, `パスワードは${MIN_PASSWORD}文字以上にしてください`).max(200);
-const phone = z.union([z.literal(''), z.string().trim().regex(/^[\d\s()+-]{8,20}$/, '電話番号の形式が正しくありません')]).nullable().optional();
+const phone = z.preprocess(
+  normalizePhoneInput,
+  z.union([z.literal(''), z.string().regex(/^[\d\s()+-]{8,20}$/, '電話番号の形式が正しくありません')]).nullable().optional(),
+);
 
 const registerSchema = z.object({ name: z.string().trim().min(1).max(100), email, phone, password });
 const loginSchema = z.object({ email, password: z.string().min(1).max(200) });
@@ -99,6 +114,8 @@ router.post('/register', registerLimiter, async (req, res) => {
     },
   });
 
+  await memberCodeFor(customer.id).catch(() => undefined);
+
   const loyalty = loyaltyConfig(await loadSettings());
   if (loyalty.enabled && loyalty.signupBonusPoints > 0) {
     await changePoints(customer.id, loyalty.signupBonusPoints, 'BONUS', { note: '新規会員登録ボーナス' });
@@ -135,6 +152,8 @@ router.get('/me', optionalCustomer, async (req, res) => {
     res.json({ customer: null, loyalty: null });
     return;
   }
+  await memberCodeFor(customer.id).catch(() => undefined);
+
   const loyalty = loyaltyConfig(await loadSettings());
   res.json({
     customer: publicProfile(customer as unknown as Record<string, unknown>),

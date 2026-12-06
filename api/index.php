@@ -1083,6 +1083,7 @@ function runDatabaseMigrations(PDO $pdo): array {
             `verificationToken` VARCHAR(64) NULL,
             `verificationExpiresAt` DATETIME(3) NULL,
             `emailVerifiedAt` DATETIME(3) NULL,
+            `verificationAttempts` INTEGER NOT NULL DEFAULT 0,
             `deletedAt` DATETIME(3) NULL,
             `memberCode` VARCHAR(191) NULL,
             `stampCount` INTEGER NOT NULL DEFAULT 0,
@@ -10780,8 +10781,6 @@ function sendSmtpTestEmail(PDO $pdo, array $input, string $fallbackEmail): array
             'overrideSmtp' => $input,
             'forceSend' => true,
             'throwOnError' => true,
-            'timeout' => 15,
-        ]);
         return ['ok' => true, 'to' => $to, 'message' => "{$to} 宛にテストメールを送信しました。"];
     } catch (Throwable $e) {
         return ['ok' => false, 'message' => '送信エラー: ' . $e->getMessage()];
@@ -11177,10 +11176,81 @@ function formatCustomerProfile($customer) {
     ];
 }
 
+function isHttpsRequest(): bool {
+    if (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') return true;
+    if (strtolower((string)($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https') return true;
+    if (strtolower((string)($_SERVER['HTTP_X_FORWARDED_SSL'] ?? '')) === 'on') return true;
+    return (int)($_SERVER['SERVER_PORT'] ?? 0) === 443;
+}
+
+function ensureCustomerSchema(PDO $pdo): void {
+    static $checked = false;
+    if ($checked) return;
+    $checked = true;
+
+    try {
+        $pdo->exec("CREATE TABLE IF NOT EXISTS `RateLimit` (
+            `keyStr` VARCHAR(191) NOT NULL,
+            `attempts` INTEGER NOT NULL DEFAULT 1,
+            `firstAttemptAt` DATETIME(3) NOT NULL,
+            `lastAttemptAt` DATETIME(3) NOT NULL,
+            `blockedUntil` DATETIME(3) NULL,
+            PRIMARY KEY (`keyStr`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+    } catch (Throwable $e) {}
+
+    $requiredColumns = [
+        'isEmailVerified' => "BOOLEAN NOT NULL DEFAULT 0",
+        'verificationCode' => "VARCHAR(32) NULL",
+        'verificationToken' => "VARCHAR(64) NULL",
+        'verificationExpiresAt' => "DATETIME(3) NULL",
+        'emailVerifiedAt' => "DATETIME(3) NULL",
+        'verificationAttempts' => "INTEGER NOT NULL DEFAULT 0",
+    ];
+    try {
+        $stmt = $pdo->query("SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'Customer'");
+        $existingCols = $stmt ? array_flip($stmt->fetchAll(PDO::FETCH_COLUMN)) : [];
+        foreach ($requiredColumns as $colName => $colDef) {
+            if (!isset($existingCols[$colName])) {
+                $pdo->exec("ALTER TABLE `Customer` ADD `{$colName}` {$colDef}");
+            }
+        }
+    } catch (Throwable $e) {
+        error_log('[adarsha-api] ensureCustomerSchema failed: ' . $e->getMessage());
+    }
+}
+
+function awardCustomerSignupBonus(PDO $pdo, array &$customer, string $now): void {
+    try {
+        $st = $pdo->query('SELECT pointsEnabled, signupBonusPoints FROM Settings LIMIT 1');
+        $lRow = $st ? $st->fetch() : null;
+        if (!$lRow || ($lRow['pointsEnabled'] !== null && empty($lRow['pointsEnabled'])) || empty($lRow['signupBonusPoints'])) {
+            return;
+        }
+        $bonusPoints = max(0, (int)$lRow['signupBonusPoints']);
+        if ($bonusPoints <= 0) return;
+
+        $chkPt = $pdo->prepare('SELECT 1 FROM PointTransaction WHERE customerId = ? AND type = "BONUS" LIMIT 1');
+        $chkPt->execute([$customer['id']]);
+        if ($chkPt->fetch()) return;
+
+        $currentPoints = (int)($customer['points'] ?? 0);
+        if ($currentPoints === 0) {
+            $pdo->prepare('UPDATE Customer SET points = points + ? WHERE id = ?')->execute([$bonusPoints, $customer['id']]);
+            $currentPoints = $bonusPoints;
+            $customer['points'] = $currentPoints;
+        }
+        $ptId = 'pt_' . bin2hex(random_bytes(8));
+        $ptIns = $pdo->prepare('INSERT INTO PointTransaction (id, customerId, type, points, balanceAfter, note, createdAt) VALUES (?, ?, "BONUS", ?, ?, "新規会員登録ボーナス", ?)');
+        $ptIns->execute([$ptId, $customer['id'], $bonusPoints, $currentPoints, $now]);
+    } catch (Throwable $e) {}
+}
+
 // -------------------------------------------------------------
 // Endpoint: POST /customers/register (and /customer/register)
 // -------------------------------------------------------------
 if ($method === 'POST' && ($subPath === '/customers/register' || $subPath === '/customers/register/' || $subPath === '/customer/register' || $subPath === '/customer/register/')) {
+    ensureCustomerSchema($pdo);
     $input = json_decode(file_get_contents('php://input'), true) ?: [];
     $name = trim($input['name'] ?? '');
     $email = strtolower(trim($input['email'] ?? ''));
@@ -11211,11 +11281,11 @@ if ($method === 'POST' && ($subPath === '/customers/register' || $subPath === '/
     recordRateLimitFailure($pdo, 'register_cust_ip', $ip, 8, 3600, 3600);
     recordRateLimitFailure($pdo, 'register_cust_email', $email, 3, 3600, 3600);
 
-    $chk = $pdo->prepare('SELECT id, isEmailVerified, name FROM Customer WHERE LOWER(email) = ? LIMIT 1');
+    $chk = $pdo->prepare('SELECT id, isEmailVerified, name, memberCode, deletedAt FROM Customer WHERE LOWER(email) = ? LIMIT 1');
     $chk->execute([$email]);
     $existing = $chk->fetch();
 
-    if ($existing && !empty($existing['isEmailVerified'])) {
+    if ($existing && !empty($existing['isEmailVerified']) && empty($existing['deletedAt'])) {
         http_response_code(409);
         echo json_encode(['error' => ['code' => 'EMAIL_TAKEN', 'message' => 'このメールアドレスはすでに登録・認証されています。ログインしてください。']]);
         exit;
@@ -11229,24 +11299,25 @@ if ($method === 'POST' && ($subPath === '/customers/register' || $subPath === '/
     $now = date('Y-m-d H:i:s');
     $passwordHash = password_hash($password, PASSWORD_BCRYPT);
 
-    $bonusPoints = 0;
-    try {
-        $st = $pdo->query('SELECT pointsEnabled, signupBonusPoints FROM Settings LIMIT 1');
-        $lRow = $st ? $st->fetch() : null;
-        if ($lRow && ($lRow['pointsEnabled'] === null || !empty($lRow['pointsEnabled'])) && !empty($lRow['signupBonusPoints'])) {
-            $bonusPoints = max(0, (int)$lRow['signupBonusPoints']);
-        }
-    } catch (Throwable $e) {}
-
     if ($existing) {
         $customerId = $existing['id'];
-        $upd = $pdo->prepare('UPDATE Customer SET name = ?, phone = ?, passwordHash = ?, verificationCode = ?, verificationToken = ?, verificationExpiresAt = ?, verificationAttempts = 0, updatedAt = ? WHERE id = ?');
-        $upd->execute([$name, $phone ?: null, $passwordHash, $codeHash, $tokenHash, $expiresAt, $now, $customerId]);
+        $memberCode = !empty($existing['memberCode']) ? $existing['memberCode'] : newMemberCode();
+        $upd = $pdo->prepare('UPDATE Customer SET name = ?, phone = ?, passwordHash = ?, memberCode = ?, isActive = 1, deletedAt = NULL, isEmailVerified = 0, verificationCode = ?, verificationToken = ?, verificationExpiresAt = ?, verificationAttempts = 0, updatedAt = ? WHERE id = ?');
+        $upd->execute([$name, $phone ?: null, $passwordHash, $memberCode, $codeHash, $tokenHash, $expiresAt, $now, $customerId]);
     } else {
         $customerId = 'cst_' . bin2hex(random_bytes(8));
-        $memberCode = newMemberCode();
-        $ins = $pdo->prepare('INSERT INTO Customer (id, email, passwordHash, name, phone, memberCode, points, isActive, isEmailVerified, verificationCode, verificationToken, verificationExpiresAt, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?, ?)');
-        $ins->execute([$customerId, $email, $passwordHash, $name, $phone ?: null, $memberCode, $bonusPoints, $codeHash, $tokenHash, $expiresAt, $now, $now]);
+        for ($attempt = 0; $attempt < 3; $attempt++) {
+            $memberCode = newMemberCode();
+            try {
+                $ins = $pdo->prepare('INSERT INTO Customer (id, email, passwordHash, name, phone, memberCode, points, isActive, isEmailVerified, verificationCode, verificationToken, verificationExpiresAt, verificationAttempts, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?, 0, 1, 0, ?, ?, ?, 0, ?, ?)');
+                $ins->execute([$customerId, $email, $passwordHash, $name, $phone ?: null, $memberCode, $codeHash, $tokenHash, $expiresAt, $now, $now]);
+                break;
+            } catch (PDOException $e) {
+                if ($attempt === 2 || strpos($e->getMessage(), 'memberCode') === false) {
+                    throw $e;
+                }
+            }
+        }
     }
 
     $sent = sendAccountVerificationEmail($email, $name, $code, $token);
@@ -11267,6 +11338,7 @@ if ($method === 'POST' && ($subPath === '/customers/register' || $subPath === '/
 // Endpoint: POST /customers/verify-code (and /customer/verify-code)
 // -------------------------------------------------------------
 if ($method === 'POST' && ($subPath === '/customers/verify-code' || $subPath === '/customers/verify-code/' || $subPath === '/customer/verify-code' || $subPath === '/customer/verify-code/')) {
+    ensureCustomerSchema($pdo);
     $input = json_decode(file_get_contents('php://input'), true) ?: [];
     $email = strtolower(trim($input['email'] ?? ''));
     $code = preg_replace('/\D/', '', (string)($input['code'] ?? '')) ?? '';
@@ -11354,20 +11426,7 @@ if ($method === 'POST' && ($subPath === '/customers/verify-code' || $subPath ===
     $customer['emailVerifiedAt'] = $now;
 
     // Award signup bonus points if not yet awarded
-    try {
-        $st = $pdo->query('SELECT pointsEnabled, signupBonusPoints FROM Settings LIMIT 1');
-        $lRow = $st ? $st->fetch() : null;
-        if ($lRow && ($lRow['pointsEnabled'] === null || !empty($lRow['pointsEnabled'])) && !empty($lRow['signupBonusPoints'])) {
-            $bonusPoints = max(0, (int)$lRow['signupBonusPoints']);
-            if ($bonusPoints > 0 && (int)($customer['points'] ?? 0) === 0) {
-                $ptId = 'pt_' . bin2hex(random_bytes(8));
-                $ptIns = $pdo->prepare('INSERT INTO PointTransaction (id, customerId, type, points, balanceAfter, note, createdAt) VALUES (?, ?, "BONUS", ?, ?, "新規会員登録ボーナス", ?)');
-                $ptIns->execute([$ptId, $customer['id'], $bonusPoints, $bonusPoints, $now]);
-                $pdo->prepare('UPDATE Customer SET points = points + ? WHERE id = ?')->execute([$bonusPoints, $customer['id']]);
-                $customer['points'] = $bonusPoints;
-            }
-        }
-    } catch (Throwable $e) {}
+    awardCustomerSignupBonus($pdo, $customer, $now);
 
     $rememberMe = !empty($input['rememberMe']);
     $ttl = $rememberMe ? (30 * 86400) : 86400;
@@ -11377,7 +11436,7 @@ if ($method === 'POST' && ($subPath === '/customers/verify-code' || $subPath ===
         'expires' => $cookieExpires,
         'path' => '/',
         'domain' => '',
-        'secure' => true,
+        'secure' => isHttpsRequest(),
         'httponly' => true,
         'samesite' => 'Lax',
     ]);
@@ -11396,6 +11455,7 @@ if ($method === 'POST' && ($subPath === '/customers/verify-code' || $subPath ===
 // Endpoint: POST /customers/resend-code (and /customer/resend-code)
 // -------------------------------------------------------------
 if ($method === 'POST' && ($subPath === '/customers/resend-code' || $subPath === '/customers/resend-code/' || $subPath === '/customer/resend-code' || $subPath === '/customer/resend-code/')) {
+    ensureCustomerSchema($pdo);
     $input = json_decode(file_get_contents('php://input'), true) ?: [];
     $email = strtolower(trim($input['email'] ?? ''));
 
@@ -11461,6 +11521,7 @@ if ($method === 'POST' && ($subPath === '/customers/resend-code' || $subPath ===
 // Endpoint: GET /customers/verify-link (1-click verification link)
 // -------------------------------------------------------------
 if ($method === 'GET' && ($subPath === '/customers/verify-link' || $subPath === '/customers/verify-link/' || $subPath === '/customer/verify-link' || $subPath === '/customer/verify-link/')) {
+    ensureCustomerSchema($pdo);
     $token = trim((string)($_GET['token'] ?? ''));
     $email = strtolower(trim((string)($_GET['email'] ?? '')));
 
@@ -11485,16 +11546,17 @@ if ($method === 'GET' && ($subPath === '/customers/verify-link' || $subPath === 
     }
 
     $now = date('Y-m-d H:i:s');
-    $upd = $pdo->prepare('UPDATE Customer SET isEmailVerified = 1, emailVerifiedAt = ?, verificationCode = NULL, verificationToken = NULL, isActive = 1, updatedAt = ? WHERE id = ?');
+    $upd = $pdo->prepare('UPDATE Customer SET isEmailVerified = 1, emailVerifiedAt = ?, verificationCode = NULL, verificationToken = NULL, verificationAttempts = 0, isActive = 1, updatedAt = ? WHERE id = ?');
     $upd->execute([$now, $now, $customer['id']]);
+    awardCustomerSignupBonus($pdo, $customer, $now);
 
     $ttl = 86400;
-    $jwt = createJwt(['sub' => $customer['id'], 'aud' => 'customer'], $jwtSecret, $ttl);
+    $jwt = createJwt(['sub' => $customer['id'], 'aud' => 'customer', 'sv' => customerSessionEpoch($customer)], $jwtSecret, $ttl);
     setcookie('kalpana_customer', $jwt, [
         'expires' => 0, // Session cookie: expires on browser close
         'path' => '/',
         'domain' => '',
-        'secure' => true,
+        'secure' => isHttpsRequest(),
         'httponly' => true,
         'samesite' => 'Lax',
     ]);
@@ -11507,6 +11569,7 @@ if ($method === 'GET' && ($subPath === '/customers/verify-link' || $subPath === 
 // Endpoint: POST /customers/login (and /customer/login)
 // -------------------------------------------------------------
 if ($method === 'POST' && ($subPath === '/customers/login' || $subPath === '/customers/login/' || $subPath === '/customer/login' || $subPath === '/customer/login/')) {
+    ensureCustomerSchema($pdo);
     $input = json_decode(file_get_contents('php://input'), true) ?: [];
     $email = strtolower(trim($input['email'] ?? ''));
     $password = (string)($input['password'] ?? '');
@@ -11583,7 +11646,7 @@ if ($method === 'POST' && ($subPath === '/customers/login' || $subPath === '/cus
         'expires' => $cookieExpires,
         'path' => '/',
         'domain' => '',
-        'secure' => true,
+        'secure' => isHttpsRequest(),
         'httponly' => true,
         'samesite' => 'Lax',
     ]);
@@ -12085,7 +12148,7 @@ if ($method === 'POST' && ($subPath === '/customers/logout' || $subPath === '/cu
         'expires' => time() - 3600,
         'path' => '/',
         'domain' => '',
-        'secure' => true,
+        'secure' => isHttpsRequest(),
         'httponly' => true,
         'samesite' => 'Lax',
     ]);
