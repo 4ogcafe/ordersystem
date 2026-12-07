@@ -1904,18 +1904,97 @@ if (empty($subPath)) $subPath = '/';
 // -------------------------------------------------------------
 // Image serve: /uploads/:file and legacy root brand logos
 // -------------------------------------------------------------
+function adarshaUploadSearchDirs(): array {
+    $docRoot = dirname(__DIR__);
+    $dirs = [
+        $docRoot . '/uploads',
+        dirname($docRoot) . '/uploads',
+        dirname($docRoot, 2) . '/order.adarsha.jp/public_html/uploads',
+        dirname($docRoot, 2) . '/order.adarsha.jp/uploads',
+        $docRoot . '/api/uploads',
+        $docRoot . '/apps/api/uploads',
+        $docRoot . '/apps/api/public/uploads',
+        $docRoot . '/public/uploads',
+        $docRoot . '/kalpana-uploads',
+    ];
+    $liveRoot = isset($_SERVER['DOCUMENT_ROOT']) ? rtrim((string)$_SERVER['DOCUMENT_ROOT'], '/') : '';
+    if ($liveRoot !== '') {
+        $dirs[] = $liveRoot . '/uploads';
+        $dirs[] = dirname($liveRoot) . '/uploads';
+        $dirs[] = dirname($liveRoot, 2) . '/order.adarsha.jp/public_html/uploads';
+        $dirs[] = dirname($liveRoot, 2) . '/order.adarsha.jp/uploads';
+    }
+    $out = [];
+    foreach ($dirs as $dir) {
+        $dir = rtrim($dir, '/');
+        if ($dir !== '' && !in_array($dir, $out, true)) $out[] = $dir;
+    }
+    return $out;
+}
+
+function adarshaFindUploadFile(string $filename): ?string {
+    $filename = basename($filename);
+    if ($filename === '' || !preg_match('/^[a-zA-Z0-9_.-]+$/', $filename)) return null;
+    $dirs = adarshaUploadSearchDirs();
+    foreach ($dirs as $dir) {
+        $candidate = $dir . '/' . $filename;
+        if (@is_file($candidate)) return $candidate;
+    }
+
+    if (!preg_match('/^([a-f0-9]{64})\.(webp|png|jpe?g|gif)$/i', $filename, $shaMatch)) return null;
+    $targetHash = strtolower($shaMatch[1]);
+    $cacheFile = sys_get_temp_dir() . '/adarsha-upload-sha-' . substr(md5(implode('|', $dirs)), 0, 12) . '.json';
+    $index = null;
+    if (@is_file($cacheFile)) {
+        $decoded = json_decode((string)@file_get_contents($cacheFile), true);
+        if (is_array($decoded)) $index = $decoded;
+    }
+    if (!is_array($index)) {
+        $index = [];
+        foreach ($dirs as $dir) {
+            if (!@is_dir($dir)) continue;
+            $entries = @scandir($dir);
+            if (!is_array($entries)) continue;
+            foreach ($entries as $entry) {
+                if ($entry === '.' || $entry === '..') continue;
+                if (!preg_match('/\.(webp|png|jpe?g|gif)$/i', $entry)) continue;
+                $candidate = $dir . '/' . $entry;
+                if (!@is_file($candidate)) continue;
+                $digest = @hash_file('sha256', $candidate);
+                if (is_string($digest) && $digest !== '' && !isset($index[$digest])) {
+                    $index[$digest] = $candidate;
+                }
+            }
+        }
+        @file_put_contents($cacheFile, json_encode($index));
+    }
+    $resolved = $index[$targetHash] ?? null;
+    return is_string($resolved) && @is_file($resolved) ? $resolved : null;
+}
+
 $brandLogoPattern = 'adarsha-log\.webp|site-logo-01\.webp|logo-white-01\.png\.webp|new-logo\.webp|web-logo-01-01\.png\.webp';
+$uploadFileQuery = isset($_GET['upload_file']) ? basename((string)$_GET['upload_file']) : '';
+$uploadRewrite = ($_SERVER['REDIRECT_ADARSHA_UPLOAD'] ?? $_SERVER['ADARSHA_UPLOAD'] ?? '') === '1';
+$originalUploadPath = parse_url((string)($_SERVER['REDIRECT_URL'] ?? ''), PHP_URL_PATH) ?: '';
+$uploadMatches = [];
 if (
     $method === 'GET'
     && (
-        preg_match('#^/uploads/([a-zA-Z0-9_.-]+)$#', $subPath, $uploadMatches)
+        ($uploadRewrite && $uploadFileQuery !== '' && preg_match('/^[a-zA-Z0-9_.-]+$/', $uploadFileQuery))
+        || preg_match('#^/uploads/([a-zA-Z0-9_.-]+)$#', $subPath, $uploadMatches)
+        || preg_match('#^/uploads/([a-zA-Z0-9_.-]+)$#', $originalUploadPath, $uploadMatches)
         || preg_match('#^/(' . $brandLogoPattern . ')$#i', $subPath, $uploadMatches)
+        || preg_match('#^/(' . $brandLogoPattern . ')$#i', $originalUploadPath, $uploadMatches)
     )
 ) {
-    $reqFile = basename($uploadMatches[1]);
-    $primaryPath = dirname(__DIR__) . '/uploads/' . $reqFile;
-
-    $servePath = is_file($primaryPath) ? $primaryPath : null;
+    $reqFile = $uploadFileQuery !== '' ? $uploadFileQuery : basename($uploadMatches[1]);
+    $servePath = adarshaFindUploadFile($reqFile);
+    $publicCopy = dirname(__DIR__) . '/uploads/' . $reqFile;
+    if ($servePath && !@is_file($publicCopy)) {
+        $publicDir = dirname($publicCopy);
+        if (!@is_dir($publicDir)) @mkdir($publicDir, 0755, true);
+        if (@copy($servePath, $publicCopy)) $servePath = $publicCopy;
+    }
 
     if ($servePath && is_file($servePath)) {
         $hdr = @file_get_contents($servePath, false, null, 0, 16) ?: '';
