@@ -1,6 +1,5 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import crypto from 'node:crypto';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -94,34 +93,6 @@ export function createApp() {
       },
     }),
   );
-
-  // Fallback for missing /uploads/<sha256>.<ext>: match identical file content stored under legacy names.
-  let shaUploadCache: Map<string, string> | null = null;
-  app.get('/uploads/:file', (req, res, next) => {
-    const file = path.basename(String(req.params.file ?? ''));
-    const match = /^([a-f0-9]{64})\.(webp|png|jpe?g|gif)$/i.exec(file);
-    if (!match) return next();
-    const targetHash = match[1].toLowerCase();
-    try {
-      if (!shaUploadCache) {
-        shaUploadCache = new Map();
-        for (const entry of fs.readdirSync(config.uploadDir)) {
-          const full = path.join(config.uploadDir, entry);
-          if (!fs.statSync(full).isFile()) continue;
-          const digest = crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex');
-          if (!shaUploadCache.has(digest)) shaUploadCache.set(digest, full);
-        }
-      }
-      const resolved = shaUploadCache.get(targetHash);
-      if (!resolved || !fs.existsSync(resolved)) return next();
-      res.setHeader('Cache-Control', `public, max-age=${60 * 60 * 24 * 30}, immutable`);
-      res.setHeader('Access-Control-Allow-Origin', '*');
-      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
-      return res.sendFile(resolved, (err) => { if (err) next(); });
-    } catch {
-      return next();
-    }
-  });
 
   // Legacy root brand URLs (/adarsha-log.webp) → same file in the single uploads/ store.
   app.get(/^\/([^/]+\.(?:webp|png|jpe?g|gif|svg))$/i, (req, res, next) => {

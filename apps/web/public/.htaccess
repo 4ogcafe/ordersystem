@@ -69,15 +69,15 @@ DirectoryIndex index.html index.php
   RewriteRule ^api(/.*)?$ api/index.php [QSA,L]
 
   # Each host keeps its own /uploads (adarsha.jp ≠ order.adarsha.jp). No cross-domain media.
-  # Serve directly from DOCUMENT_ROOT/uploads when present; otherwise route through api/index.php
-  # so sibling/legacy server upload dirs and SHA-256 content aliases still resolve safely.
+  # Prefer DOCUMENT_ROOT/uploads; legacy sibling ../uploads is read-only fallback during migration.
   RewriteCond %{REQUEST_URI} ^/uploads/(.+)$
   RewriteCond %{DOCUMENT_ROOT}/uploads/%1 -f
   RewriteRule ^uploads/(.+)$ uploads/$1 [L]
 
-  RewriteCond %{REQUEST_URI} ^/uploads/([a-zA-Z0-9_.-]+)$
+  RewriteCond %{REQUEST_URI} ^/uploads/(.+)$
   RewriteCond %{DOCUMENT_ROOT}/uploads/%1 !-f
-  RewriteRule ^uploads/([a-zA-Z0-9_.-]+)$ api/index.php [QSA,L]
+  RewriteCond %{DOCUMENT_ROOT}/../uploads/%1 -f
+  RewriteRule ^uploads/(.+)$ ../uploads/$1 [L]
 
   # Legacy root brand logo URLs → /uploads/ (keeps old bookmarks / cached HTML working)
   RewriteCond %{REQUEST_URI} ^/(adarsha-log\.webp|site-logo-01\.webp|logo-white-01\.png\.webp|new-logo\.webp|web-logo-01-01\.png\.webp)$ [NC]
@@ -86,12 +86,13 @@ DirectoryIndex index.html index.php
 
   RewriteCond %{REQUEST_URI} ^/(adarsha-log\.webp|site-logo-01\.webp|logo-white-01\.png\.webp|new-logo\.webp|web-logo-01-01\.png\.webp)$ [NC]
   RewriteCond %{DOCUMENT_ROOT}/uploads/%1 !-f
-  RewriteRule ^(adarsha-log\.webp|site-logo-01\.webp|logo-white-01\.png\.webp|new-logo\.webp|web-logo-01-01\.png\.webp)$ api/index.php [QSA,L]
+  RewriteCond %{DOCUMENT_ROOT}/../uploads/%1 -f
+  RewriteRule ^(adarsha-log\.webp|site-logo-01\.webp|logo-white-01\.png\.webp|new-logo\.webp|web-logo-01-01\.png\.webp)$ ../uploads/$1 [L]
 
   # ----------------------------------------------------------------------
   # 404 FOR MISSING STATIC ASSETS (PREVENT HTML RETURNED AS IMAGE/CSS)
   # ----------------------------------------------------------------------
-  RewriteCond %{REQUEST_URI} ^/assets/ [OR]
+  RewriteCond %{REQUEST_URI} ^/(assets|uploads)/ [OR]
   RewriteCond %{REQUEST_URI} \.(jpg|jpeg|png|gif|webp|svg|ico|css|js|woff2)$ [NC]
   RewriteCond %{REQUEST_FILENAME} !-f
   RewriteRule ^ - [R=404,L]
