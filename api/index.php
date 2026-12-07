@@ -3073,6 +3073,46 @@ if ($method === 'DELETE' && preg_match('#^/menu/categories/([a-zA-Z0-9_-]+)/?$#'
     exit;
 }
 
+// The live menu stores many photos as sha256 filenames that are no longer on disk.
+// Keep a real saved photo when it exists; otherwise use a matching picture that is on the site.
+function adarshaFallbackDishFile(array $item): string {
+    $name = mb_strtolower((string)($item['nameEn'] ?? '') . ' ' . (string)($item['nameJa'] ?? ''));
+    $category = is_array($item['category'] ?? null) ? $item['category'] : [];
+    $cat = mb_strtolower((string)($category['nameEn'] ?? '') . ' ' . (string)($category['nameJa'] ?? ''));
+    $text = $name . ' ' . $cat;
+    $has = static function (string $haystack, array $needles): bool {
+        foreach ($needles as $needle) {
+            if ($needle !== '' && mb_stripos($haystack, $needle) !== false) return true;
+        }
+        return false;
+    };
+
+    if ($has($text, ['salad', 'サラダ', 'veggie bowl', 'プロテイン'])) return '1793707977-52b4ff533e02d77d.webp';
+    if ($has($text, ['lassi', 'ラッシー'])) return '1791648840827-843268839.png';
+    if ($has($text, ['samosa', 'サモサ', 'pakoda', 'パコダ', 'momo', 'モモ', 'bhaji', 'バジ', 'snack', 'スナック'])) return '1792053576853-81ede67cbe695f2f.jpg';
+    if ($has($text, ['cheese', 'チーズ']) && $has($text, ['nan', 'naan', 'ナン'])) return '1792268536580-63d0de07a313adc1.jpg';
+    if ($has($text, ['garlic', 'ガーリック']) && $has($text, ['nan', 'naan', 'ナン'])) return '1793707859-11e753d772ddb0d5.webp';
+    if ($has($text, ['nan', 'naan', 'ナン', 'roti', 'ロティ'])) return '1792268440842-f33c95588ddc7e21.webp';
+    if ($has($text, ['biryani', 'ビリヤニ', 'fried rice', 'チャーハン', 'rice', 'ライス'])) return '1792053035256-2666e0d9cfb39ec0.jpg';
+    if ($has($text, ['tandoori', 'タンド', 'tikka', 'ティッカ', 'kabab', 'kebab', 'カバブ', 'bbq'])) return '1791533118966-784150207.webp';
+    if ($has($text, ['set', 'セット', 'bento', '弁当'])) return '1791641732788-717737592.webp';
+    if ($has($text, ['curry', 'カレー', 'masala', 'マサラ', 'dal', 'ダル', 'keema', 'キーマ'])) return '1792845269-3c46d03a68dd8916.webp';
+    return '1792268800986-e39305dca03d0356.jpg';
+}
+
+function adarshaVisibleMenuImage(array $item): string {
+    $raw = trim((string)($item['imageUrl'] ?? ''));
+    if ($raw !== '' && preg_match('#/uploads/([a-zA-Z0-9_.-]+)$#', $raw, $match)) {
+        $name = basename($match[1]);
+        $publicFile = dirname(__DIR__) . '/uploads/' . $name;
+        if (preg_match('/^[a-zA-Z0-9_.-]+$/', $name) && is_file($publicFile)) return '/uploads/' . $name;
+        return '/uploads/' . adarshaFallbackDishFile($item);
+    }
+    if ($raw !== '' && preg_match('#^https?://#i', $raw)) return $raw;
+    if ($raw === '') return '';
+    return '/uploads/' . adarshaFallbackDishFile($item);
+}
+
 // -------------------------------------------------------------
 // Endpoint: GET /menu/items
 // -------------------------------------------------------------
@@ -3144,6 +3184,7 @@ if ($method === 'GET' && ($subPath === '/menu/items' || $subPath === '/menu/item
         $item['category'] = $cats[$item['categoryId']] ?? null;
         $item['variants'] = $variantsByItem[$item['id']] ?? [];
         $item['optionGroups'] = $optionsByItem[$item['id']] ?? [];
+        $item['imageUrl'] = adarshaVisibleMenuImage($item);
 
         return $item;
     }, $items);
