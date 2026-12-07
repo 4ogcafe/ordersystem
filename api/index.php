@@ -1902,152 +1902,6 @@ if (($pos = strpos($path, '/api/v1')) !== false) {
 if (empty($subPath)) $subPath = '/';
 
 // -------------------------------------------------------------
-// Image resolution helpers: shared by /uploads/:file and /menu/items
-// -------------------------------------------------------------
-function adarshaUploadSearchDirs(): array {
-    $docRoot = dirname(__DIR__);
-    return [
-        $docRoot . '/uploads',
-        dirname($docRoot) . '/uploads',
-        dirname($docRoot, 2) . '/order.adarsha.jp/public_html/uploads',
-        dirname($docRoot, 2) . '/order.adarsha.jp/uploads',
-        $docRoot . '/api/uploads',
-        $docRoot . '/apps/api/uploads',
-        $docRoot . '/apps/api/public/uploads',
-        $docRoot . '/public/uploads',
-        $docRoot . '/kalpana-uploads',
-    ];
-}
-
-function adarshaUploadIndex(): array {
-    static $cache = null;
-    if ($cache !== null) return $cache;
-    $files = [];
-    foreach (adarshaUploadSearchDirs() as $dir) {
-        if (!@is_dir($dir)) continue;
-        $entries = @scandir($dir);
-        if (!is_array($entries)) continue;
-        foreach ($entries as $entry) {
-            if ($entry === '.' || $entry === '..') continue;
-            $candidate = $dir . '/' . $entry;
-            if (@is_file($candidate) && !isset($files[$entry])) {
-                $files[$entry] = $candidate;
-            }
-        }
-    }
-    return $cache = ['files' => $files];
-}
-
-function adarshaResolveUploadBySha256(string $reqFile): ?array {
-    static $hashMap = null;
-    if (!preg_match('/^([a-f0-9]{64})[.](webp|png|jpe?g|gif)$/i', $reqFile, $shaMatch)) {
-        return null;
-    }
-    $targetHash = strtolower($shaMatch[1]);
-    if ($hashMap === null) {
-        $hashMap = [];
-        $index = adarshaUploadIndex();
-        foreach ($index['files'] as $entry => $candidate) {
-            $digest = @hash_file('sha256', $candidate);
-            if ($digest && !isset($hashMap[$digest])) {
-                $hashMap[$digest] = ['name' => $entry, 'path' => $candidate];
-            }
-        }
-    }
-    return $hashMap[$targetHash] ?? null;
-}
-
-function adarshaFindUploadPath(string $reqFile): ?string {
-    $base = basename($reqFile);
-    $index = adarshaUploadIndex();
-    if (isset($index['files'][$base])) {
-        return $index['files'][$base];
-    }
-    $shaMatch = adarshaResolveUploadBySha256($base);
-    return $shaMatch ? $shaMatch['path'] : null;
-}
-
-function adarshaFallbackDishImage(array $item, ?array $category): string {
-    $name = strtolower(trim(($item['nameEn'] ?? '') . ' ' . ($item['nameJa'] ?? '')));
-    $cat = strtolower(trim(($category['nameEn'] ?? '') . ' ' . ($category['nameJa'] ?? '')));
-    $text = trim($name . ' ' . $cat);
-
-    $containsAny = static function (string $haystack, array $needles): bool {
-        foreach ($needles as $needle) {
-            if ($needle !== '' && strpos($haystack, $needle) !== false) {
-                return true;
-            }
-        }
-        return false;
-    };
-
-    if ($containsAny($text, ['salad', 'サラダ', 'veggie bowl', 'プロテインボウル'])) {
-        return '1793707977-52b4ff533e02d77d.webp';
-    }
-    if ($containsAny($text, ['biryani', 'ビリヤニ', 'fried rice', 'チャーハン', 'rice', 'ライス']) && !$containsAny($name, ['set', 'セット'])) {
-        return '1792053035256-2666e0d9cfb39ec0.jpg';
-    }
-    if ($containsAny($name, ['cheese nan set', 'cheese naan set', 'チーズナンセット'])) {
-        return '1792268440842-f33c95588ddc7e21.webp';
-    }
-    if ($containsAny($name, ['cheese nan', 'cheese naan', 'チーズナン'])) {
-        return '1792268536580-63d0de07a313adc1.jpg';
-    }
-    if ($containsAny($name, ['garlic nan', 'garlic naan', 'ガーリックナン'])) {
-        return '1793707859-11e753d772ddb0d5.webp';
-    }
-    if ($containsAny($cat, ['naan', 'nan', 'ナン']) || $containsAny($name, ['naan', 'nan', 'roti', 'paratha', 'ナン', 'ロティ'])) {
-        return '1793364796541-e24db3a9f2cf9f55.png';
-    }
-    if ($containsAny($text, ['roll', 'wrap', 'kathi', 'ロール'])) {
-        return '1792051583557-2dc0ff10abe9ccbd.jpg';
-    }
-    if ($containsAny($text, ['tandoori', 'tikka', 'kabab', 'kebab', 'mix grill', 'タンドリー', 'ティッカ', 'カバブ']) && !$containsAny($name, ['set', 'セット', 'bento', 'ベント'])) {
-        return '1791533118966-784150207.webp';
-    }
-    if ($containsAny($text, ['lassi', 'chai', 'drink', 'beer', 'ラッシー', 'チャイ', 'ドリンク', 'ビール']) && !$containsAny($name, ['set', 'セット'])) {
-        return '1791648840827-843268839.png';
-    }
-    if ($containsAny($name, ['special', 'double', '2 curry', '2カレー', 'family', 'popular', 'bento', 'ベント', 'スペシャル', 'ダブル', 'ファミリー', 'thali'])) {
-        return '1792268719906-8656cdc63fcd1389.jpg';
-    }
-    if ($containsAny($text, ['lunch set', 'dinner set', 'ランチセット', 'ディナーセット', ' set', 'セット'])) {
-        return '1791641732788-717737592.webp';
-    }
-    if ($containsAny($cat, ['snack', 'スナック'])) {
-        return '1792053576853-81ede67cbe695f2f.jpg';
-    }
-    return '1792268800986-e39305dca03d0356.jpg';
-}
-
-function adarshaResolveMenuItemImageUrl(?string $imageUrl, array $item, ?array $category): string {
-    $raw = trim((string)($imageUrl ?? ''));
-    $index = adarshaUploadIndex();
-
-    if ($raw !== '') {
-        if (preg_match('#^(?:https?://[^/]+)?(?:/api/v1|/api)?/uploads/([a-zA-Z0-9_.-]+)$#i', $raw, $m)) {
-            $base = basename($m[1]);
-            if (isset($index['files'][$base])) {
-                return '/uploads/' . $base;
-            }
-            $shaMatch = adarshaResolveUploadBySha256($base);
-            if ($shaMatch) {
-                return '/uploads/' . $shaMatch['name'];
-            }
-        } elseif (preg_match('#^https?://#i', $raw) || strpos($raw, 'data:') === 0) {
-            return $raw;
-        } else {
-            $base = basename($raw);
-            if ($base !== '' && isset($index['files'][$base])) {
-                return '/uploads/' . $base;
-            }
-        }
-    }
-
-    return '/uploads/' . adarshaFallbackDishImage($item, $category);
-}
-
-// -------------------------------------------------------------
 // Image serve: /uploads/:file and legacy root brand logos
 // -------------------------------------------------------------
 $brandLogoPattern = 'adarsha-log\.webp|site-logo-01\.webp|logo-white-01\.png\.webp|new-logo\.webp|web-logo-01-01\.png\.webp';
@@ -2059,7 +1913,45 @@ if (
     )
 ) {
     $reqFile = basename($uploadMatches[1]);
-    $servePath = adarshaFindUploadPath($reqFile);
+    $docRoot = dirname(__DIR__);
+    $searchDirs = [
+        $docRoot . '/uploads',
+        dirname($docRoot) . '/uploads',
+        dirname($docRoot, 2) . '/order.adarsha.jp/public_html/uploads',
+        dirname($docRoot, 2) . '/order.adarsha.jp/uploads',
+        $docRoot . '/api/uploads',
+        $docRoot . '/apps/api/uploads',
+        $docRoot . '/apps/api/public/uploads',
+        $docRoot . '/public/uploads',
+        $docRoot . '/kalpana-uploads',
+    ];
+
+    $servePath = null;
+    foreach ($searchDirs as $dir) {
+        $candidate = $dir . '/' . $reqFile;
+        if (@is_file($candidate)) {
+            $servePath = $candidate;
+            break;
+        }
+    }
+
+    // Fallback: if DB references a <sha256>.<ext> file whose original upload was committed with a timestamp filename
+    if (!$servePath && preg_match('/^([a-f0-9]{64})\.(webp|png|jpe?g|gif)$/i', $reqFile, $shaMatch)) {
+        $targetHash = strtolower($shaMatch[1]);
+        foreach ($searchDirs as $dir) {
+            if (!@is_dir($dir)) continue;
+            $entries = @scandir($dir);
+            if (!is_array($entries)) continue;
+            foreach ($entries as $entry) {
+                if ($entry === '.' || $entry === '..') continue;
+                $candidate = $dir . '/' . $entry;
+                if (@is_file($candidate) && @hash_file('sha256', $candidate) === $targetHash) {
+                    $servePath = $candidate;
+                    break 2;
+                }
+            }
+        }
+    }
 
     if ($servePath && @is_file($servePath)) {
         $hdr = @file_get_contents($servePath, false, null, 0, 16) ?: '';
@@ -3214,7 +3106,6 @@ if ($method === 'GET' && ($subPath === '/menu/items' || $subPath === '/menu/item
         $item['category'] = $cats[$item['categoryId']] ?? null;
         $item['variants'] = $variantsByItem[$item['id']] ?? [];
         $item['optionGroups'] = $optionsByItem[$item['id']] ?? [];
-        $item['imageUrl'] = adarshaResolveMenuItemImageUrl($item['imageUrl'] ?? null, $item, $item['category']);
 
         return $item;
     }, $items);

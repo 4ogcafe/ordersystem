@@ -1,10 +1,8 @@
 import express from 'express';
 import { z } from 'zod';
-import { config } from '../config.js';
 import { notFound, AppError } from '../lib/errors.js';
 import { prisma } from '../lib/prisma.js';
 import { definedOnly, idParam, imageUrl, objectIdString, optionalNumber, optionalText } from '../lib/schemas.js';
-import { resolveMenuItemImageUrl } from '../lib/uploads.js';
 import { requireAdmin, requireStaff } from '../middleware/auth.js';
 import { publicCache } from '../middleware/cache.js';
 
@@ -206,12 +204,7 @@ router.get('/items', publicCache, async (_req, res) => {
     },
     orderBy: [{ categoryId: 'asc' }, { sortOrder: 'asc' }, { createdAt: 'desc' }],
   });
-  res.json(
-    items.map((item) => ({
-      ...item,
-      imageUrl: resolveMenuItemImageUrl(config.uploadDir, item, item.category),
-    })),
-  );
+  res.json(items);
 });
 
 router.post('/items', requireStaff, async (req, res) => {
