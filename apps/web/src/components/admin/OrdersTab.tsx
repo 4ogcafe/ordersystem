@@ -93,7 +93,6 @@ const pickupLabel = (iso: string) =>
   new Date(iso).toLocaleString('ja-JP', { timeZone: TIMEZONE, month: 'numeric', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit' });
 
 export default function OrdersTab({ isAdmin, intent: _intent }: { isAdmin: boolean; intent?: TabIntent | null }) {
-  const [scope, setScope] = useState<'active' | 'history'>('active');
   const [storeFilter, setStoreFilter] = useState<string>('ALL');
   const [stores, setStores] = useState<StoreLocation[]>(DEFAULT_STORE_LOCATIONS);
   // Bumped when hours are saved below, so the on/off switches re-read them.
@@ -110,11 +109,11 @@ export default function OrdersTab({ isAdmin, intent: _intent }: { isAdmin: boole
   }, []);
 
   const load = useCallback(() => {
-    apiFetch(`/api/v1/orders?scope=${scope}`)
+    apiFetch('/api/v1/orders?scope=active')
       .then(res => (res.ok ? res.json() : Promise.reject(new Error(`Orders failed with ${res.status}`))))
-      .then((data: AdminOrder[]) => setOrders(data))
+      .then((data: AdminOrder[]) => setOrders(Array.isArray(data) ? data.filter(o => o.status !== 'COMPLETED' && o.status !== 'CANCELLED') : []))
       .catch(console.error);
-  }, [scope]);
+  }, []);
 
   useEffect(() => {
     load();
@@ -160,12 +159,10 @@ export default function OrdersTab({ isAdmin, intent: _intent }: { isAdmin: boole
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
       {isAdmin && <OrderingSwitches key={settingsVersion} />}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-        <div style={{ display: 'flex', gap: '8px' }}>
-          {(['active', 'history'] as const).map(value => (
-            <button key={value} type="button" onClick={() => { setOrders(null); setScope(value); }} style={{ ...pillStyle, backgroundColor: scope === value ? '#000' : '#fff', color: scope === value ? '#fff' : '#374151' }}>
-              {value === 'active' ? 'Active orders' : 'History'}
-            </button>
-          ))}
+        <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+          <span style={{ ...pillStyle, backgroundColor: '#000', color: '#fff', cursor: 'default' }}>
+            Active orders
+          </span>
         </div>
 
         {/* Dynamic Multi-Branch Filter */}
@@ -200,7 +197,7 @@ export default function OrdersTab({ isAdmin, intent: _intent }: { isAdmin: boole
         <div style={{ padding: '40px', textAlign: 'center' }}>Loading orders…</div>
       ) : filteredOrders.length === 0 ? (
         <div style={{ ...panelStyle, textAlign: 'center', color: '#6b7280' }}>
-          {scope === 'active' ? 'No open pickup orders for the selected branch. New orders appear here automatically.' : 'No completed or cancelled orders yet.'}
+          No open orders for the selected branch. New orders appear here automatically.
         </div>
       ) : (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 320px), 1fr))', gap: '1rem' }}>
@@ -281,7 +278,7 @@ export default function OrdersTab({ isAdmin, intent: _intent }: { isAdmin: boole
                   <span>To collect ({amountDue(order).taxIncluded ? `incl. ${order.taxRate}% tax ${yen(order.tax ?? 0)}` : 'excl. tax'})</span>
                   <span>{yen(amountDue(order).amount)}</span>
                 </div>
-                {order.stampAwarded && <div style={{ marginTop: '6px', fontSize: '0.8rem', color: '#b3261e', fontWeight: 600 }}>Stamp given</div>}
+                {Boolean(order.stampAwarded) && <div style={{ marginTop: '6px', fontSize: '0.8rem', color: '#b3261e', fontWeight: 600 }}>Stamp given</div>}
 
                 {order.dietaryAlert && (
                   <div role="note" style={{ marginTop: '12px', padding: '8px 12px', backgroundColor: '#fef2f2', border: '1px solid #fecaca', borderRadius: '8px', fontSize: '0.88rem', color: '#b91c1c', fontWeight: 600 }}>
