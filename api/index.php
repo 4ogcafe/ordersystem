@@ -1913,11 +1913,47 @@ if (
     )
 ) {
     $reqFile = basename($uploadMatches[1]);
-    $primaryPath = dirname(__DIR__) . '/uploads/' . $reqFile;
+    $docRoot = dirname(__DIR__);
+    $searchDirs = [
+        $docRoot . '/uploads',
+        dirname($docRoot) . '/uploads',
+        dirname($docRoot, 2) . '/order.adarsha.jp/public_html/uploads',
+        dirname($docRoot, 2) . '/order.adarsha.jp/uploads',
+        $docRoot . '/api/uploads',
+        $docRoot . '/apps/api/uploads',
+        $docRoot . '/apps/api/public/uploads',
+        $docRoot . '/public/uploads',
+        $docRoot . '/kalpana-uploads',
+    ];
 
-    $servePath = is_file($primaryPath) ? $primaryPath : null;
+    $servePath = null;
+    foreach ($searchDirs as $dir) {
+        $candidate = $dir . '/' . $reqFile;
+        if (@is_file($candidate)) {
+            $servePath = $candidate;
+            break;
+        }
+    }
 
-    if ($servePath && is_file($servePath)) {
+    // Fallback: if DB references a <sha256>.<ext> file whose original upload was committed with a timestamp filename
+    if (!$servePath && preg_match('/^([a-f0-9]{64})\.(webp|png|jpe?g|gif)$/i', $reqFile, $shaMatch)) {
+        $targetHash = strtolower($shaMatch[1]);
+        foreach ($searchDirs as $dir) {
+            if (!@is_dir($dir)) continue;
+            $entries = @scandir($dir);
+            if (!is_array($entries)) continue;
+            foreach ($entries as $entry) {
+                if ($entry === '.' || $entry === '..') continue;
+                $candidate = $dir . '/' . $entry;
+                if (@is_file($candidate) && @hash_file('sha256', $candidate) === $targetHash) {
+                    $servePath = $candidate;
+                    break 2;
+                }
+            }
+        }
+    }
+
+    if ($servePath && @is_file($servePath)) {
         $hdr = @file_get_contents($servePath, false, null, 0, 16) ?: '';
         $mime = 'application/octet-stream';
         if (strlen($hdr) >= 12 && substr($hdr, 0, 4) === 'RIFF' && substr($hdr, 8, 4) === 'WEBP') {
@@ -1926,6 +1962,11 @@ if (
             $mime = 'image/jpeg';
         } elseif (strlen($hdr) >= 8 && substr($hdr, 0, 8) === "\x89PNG\x0D\x0A\x1A\x0A") {
             $mime = 'image/png';
+        } elseif (strlen($hdr) >= 6 && (substr($hdr, 0, 6) === 'GIF87a' || substr($hdr, 0, 6) === 'GIF89a')) {
+            $mime = 'image/gif';
+        } elseif (strtolower(pathinfo($servePath, PATHINFO_EXTENSION)) === 'svg') {
+            $mime = 'image/svg+xml';
+            header("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox");
         }
         header('Content-Type: ' . $mime);
         header('X-Content-Type-Options: nosniff');
