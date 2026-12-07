@@ -9,6 +9,7 @@ import EmphasisText from '../components/EmphasisText';
 import { DEFAULT_STORE_LOCATIONS, saveOrderStoreId, type StoreLocation } from '../lib/stores';
 import SafeImage from '../components/SafeImage';
 import StoreReviewLinks from '../components/StoreReviewLinks';
+import { imageSources, variantUrl } from '../lib/images';
 
 const DEFAULT_HERO_IMAGES = [
   '/uploads/hero-slide-1-special-set-v2.webp',
@@ -16,12 +17,6 @@ const DEFAULT_HERO_IMAGES = [
   '/uploads/hero-slide-3-green-salad-v2.webp',
 ];
 
-const UNSPLASH_WIDTHS = [640, 1080, 1920];
-// Unsplash images can be resized by URL, so phones get a 640px image instead of the 1920px one.
-const responsiveSrcSet = (url: string) =>
-  url.startsWith('https://images.unsplash.com/')
-    ? UNSPLASH_WIDTHS.map(w => `${url.replace(/([?&])w=\d+/, `$1w=${w}`)} ${w}w`).join(', ')
-    : undefined;
 const prefersReducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
 export default function Home() {
@@ -36,6 +31,9 @@ export default function Home() {
   const [touchStartX, setTouchStartX] = useState<number | null>(null);
   const [stores, setStores] = useState<StoreLocation[]>(DEFAULT_STORE_LOCATIONS);
   const [selectedStoreId, setSelectedStoreId] = useState<string>('musashisakai');
+  // Slides already shown, plus the next one. The rest stay unmounted so a long carousel
+  // does not download every banner on first paint.
+  const [armedSlides, setArmedSlides] = useState<number[]>([0]);
   const selectedStore = stores.find(s => s.id === selectedStoreId) || stores[0] || DEFAULT_STORE_LOCATIONS[0];
 
   // Scroll to top floating button state
@@ -150,6 +148,28 @@ export default function Home() {
     return () => clearInterval(timer);
   }, [heroImages.length, isPaused]);
 
+  useEffect(() => {
+    const count = heroImages.length;
+    if (count === 0) return;
+    const want = [currentSlide % count, (currentSlide + 1) % count];
+    setArmedSlides((prev) => {
+      let changed = false;
+      const next = new Set(prev);
+      for (const index of want) {
+        if (!next.has(index)) {
+          next.add(index);
+          changed = true;
+        }
+      }
+      return changed ? [...next] : prev;
+    });
+  }, [currentSlide, heroImages.length]);
+
+  const heroPreload = heroImages[0]
+    ? imageSources(heroImages[0], { className: 'slide-bg-img', sizes: '100vw' })
+    : null;
+  const newsletterBg = assetUrl(settings.newsletterBgImage);
+
   return (
     <main>
       <title>Adarsha (アダルサ) | 熊谷の本格インド料理</title>
@@ -164,6 +184,16 @@ export default function Home() {
       <meta name="twitter:title" content="Adarsha (アダルサ) | 熊谷の本格インド料理" />
       <meta name="twitter:description" content="埼玉・熊谷の本格インド料理店アダルサ。ランチ、テイクアウト、グランドメニューをご案内します。" />
       <meta name="twitter:image" content="https://adarsha.jp/uploads/site-logo-01.webp" />
+      {heroImages[0] && (
+        <link
+          rel="preload"
+          as="image"
+          href={heroImages[0]}
+          imageSrcSet={heroPreload?.srcSet}
+          imageSizes="100vw"
+          fetchPriority="high"
+        />
+      )}
       {/* Hero Slider */}
       <div 
         className="home-hero"
@@ -184,36 +214,36 @@ export default function Home() {
         }}
       >
         {heroImages.map((img, index) => (
-          <SafeImage
-            key={index}
-            src={img}
-            srcSet={responsiveSrcSet(img)}
-            sizes="100vw"
-            alt={carousels[index]?.altJa || carousels[index]?.titleJa || 'Adarsha インド料理'}
-            fetchPriority={index === 0 ? 'high' : 'low'}
-            decoding="async"
-            className="slide-bg-img"
-            onError={(e) => {
-              const target = e.currentTarget;
-              if (target.src.includes('hero-slide-2') || target.src.includes('1793707859') || target.src.includes('1791677360469')) {
-                target.src = '/uploads/hero-slide-2-garlic-naan-v2.webp';
-              } else if (target.src.includes('hero-slide-3') || target.src.includes('1793707977') || target.src.includes('1791677400636')) {
-                target.src = '/uploads/hero-slide-3-green-salad-v2.webp';
-              } else if (!target.src.endsWith('/uploads/hero-slide-1-special-set-v2.webp')) {
-                target.src = '/uploads/hero-slide-1-special-set-v2.webp';
-              }
-            }}
-            style={{
-              opacity: currentSlide === index ? 1 : 0,
-              transition: 'opacity 0.8s ease-in-out',
-              position: 'absolute',
-              top: 0,
-              left: 0,
-              width: '100%',
-              height: '100%',
-              objectFit: 'cover',
-            }}
-          />
+          armedSlides.includes(index) ? (
+            <SafeImage
+              key={index}
+              src={img}
+              sizes="100vw"
+              alt={carousels[index]?.altJa || carousels[index]?.titleJa || 'Adarsha インド料理'}
+              fetchPriority={index === currentSlide ? 'high' : 'low'}
+              className="slide-bg-img"
+              onError={(e) => {
+                const target = e.currentTarget;
+                if (target.src.includes('hero-slide-2') || target.src.includes('1793707859') || target.src.includes('1791677360469')) {
+                  target.src = '/uploads/hero-slide-2-garlic-naan-v2.webp';
+                } else if (target.src.includes('hero-slide-3') || target.src.includes('1793707977') || target.src.includes('1791677400636')) {
+                  target.src = '/uploads/hero-slide-3-green-salad-v2.webp';
+                } else if (!target.src.endsWith('/uploads/hero-slide-1-special-set-v2.webp')) {
+                  target.src = '/uploads/hero-slide-1-special-set-v2.webp';
+                }
+              }}
+              style={{
+                opacity: currentSlide === index ? 1 : 0,
+                transition: 'opacity 0.8s ease-in-out',
+                position: 'absolute',
+                top: 0,
+                left: 0,
+                width: '100%',
+                height: '100%',
+                objectFit: 'cover',
+              }}
+            />
+          ) : null
         ))}
 
         {/* Subtle vignette scrim to guarantee text legibility while letting banner colors shine */}
@@ -392,8 +422,9 @@ export default function Home() {
                       alt={item.nameJa || item.nameEn}
                       loading="lazy"
                       decoding="async"
-                      width={240}
-                      height={180}
+                      width={280}
+                      height={210}
+                      sizes="280px"
                       onError={(e) => { e.currentTarget.style.display = 'none'; }}
                       style={{ width: '100%', height: '100%', objectFit: 'cover', borderRadius: '8px' }}
                     />
@@ -440,8 +471,9 @@ export default function Home() {
                       alt={item.nameJa || item.nameEn}
                       loading="lazy"
                       decoding="async"
-                      width={240}
-                      height={180}
+                      width={280}
+                      height={210}
+                      sizes="280px"
                       onError={(e) => { e.currentTarget.style.display = 'none'; }}
                       style={{ width: '100%', height: '100%', objectFit: 'cover', borderRadius: '8px' }}
                     />
@@ -799,11 +831,11 @@ export default function Home() {
       <section className="newsletter-section" aria-labelledby="newsletter-heading">
         <div className="newsletter-card">
           <div className="newsletter-story">
-            {assetUrl(settings.newsletterBgImage) && (
+            {newsletterBg && (
               <div
                 className="newsletter-story-bg"
                 aria-hidden="true"
-                style={{ backgroundImage: `url(${assetUrl(settings.newsletterBgImage)})` }}
+                style={{ backgroundImage: `url("${variantUrl(newsletterBg, 1280)}"), url("${newsletterBg}")` }}
               />
             )}
             <div className="newsletter-story-inner">

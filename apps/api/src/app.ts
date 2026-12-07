@@ -30,6 +30,7 @@ import cashRegisterRoutes from './routes/cash-register.js';
 import lineRoutes, { handleLineWebhook } from './routes/line.js';
 import qrRoutes, { qrAdminRoutes } from './routes/qr.js';
 import tablesRoutes from './routes/tables.js';
+import { ensureVariant, parseVariantWidth } from './lib/image-variants.js';
 import { BRAND_IMAGE_FILES } from './lib/uploads.js';
 
 const JSON_BODY_LIMIT = '100kb';
@@ -79,6 +80,38 @@ export function createApp() {
   );
 
   app.use(express.json({ limit: JSON_BODY_LIMIT }));
+
+  // `?w=480` serves a cached WebP thumbnail. The original file is unchanged and is
+  // what we send when no width is asked for, or when a resize cannot be made.
+  app.use('/uploads', (req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+    const width = parseVariantWidth(req.query.w);
+    if (width == null) return next();
+    const filename = path.basename(req.path);
+    ensureVariant(config.uploadDir, filename, width)
+      .then((file) => {
+        if (!file || res.headersSent) return next();
+        // Headers go with the file send. Setting them first would label the original
+        // JPEG as WebP when the send fails and we fall through to the static file.
+        res.sendFile(file, {
+          dotfiles: 'allow',
+          headers: {
+            'Cache-Control': 'public, max-age=2592000',
+            'Content-Type': 'image/webp',
+            'Access-Control-Allow-Origin': '*',
+            'Cross-Origin-Resource-Policy': 'cross-origin',
+          },
+        }, (err) => {
+          if (!err || res.headersSent) return;
+          res.removeHeader('Content-Type');
+          res.removeHeader('Cache-Control');
+          next();
+        });
+      })
+      .catch(() => {
+        if (!res.headersSent) next();
+      });
+  });
 
   // Upload names are unique, so files can be cached for a long time. The sandbox CSP stops any
   // file that slipped through from running scripts on this origin.

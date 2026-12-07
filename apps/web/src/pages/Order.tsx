@@ -1809,6 +1809,7 @@ export default function Order() {
                             alt={displayName}
                             width={54}
                             height={54}
+                            loading="lazy"
                             onError={(e) => { e.currentTarget.style.display = 'none'; }}
                             style={{ borderRadius: '8px', objectFit: 'cover', flexShrink: 0 }}
                           />
@@ -1892,6 +1893,7 @@ export default function Order() {
                             alt=""
                             width={56}
                             height={56}
+                            loading="lazy"
                             onError={(e) => { e.currentTarget.style.display = 'none'; }}
                             style={{ borderRadius: '8px', objectFit: 'cover', flexShrink: 0 }}
                           />

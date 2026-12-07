@@ -1158,6 +1158,9 @@ export default function MenuManagementTab({ intent }: { intent: TabIntent | null
                       <SafeImage
                         src={assetUrl(item.imageUrl)}
                         alt={item.nameEn}
+                        width={90}
+                        height={90}
+                        loading="lazy"
                         onError={(e) => { e.currentTarget.style.display = 'none'; }}
                         style={{ width: '90px', height: '90px', objectFit: 'cover', borderRadius: '8px', flexShrink: 0 }}
                       />
@@ -1222,6 +1225,9 @@ export default function MenuManagementTab({ intent }: { intent: TabIntent | null
                         <SafeImage
                           src={assetUrl(form.imageUrl)}
                           alt="preview"
+                          width={80}
+                          height={80}
+                          loading="lazy"
                           onError={(e) => { e.currentTarget.style.display = 'none'; }}
                           style={{ width: '80px', height: '80px', objectFit: 'cover', borderRadius: '8px', border: '1px solid #e5e7eb', flexShrink: 0 }}
                         />

@@ -120,6 +120,8 @@ function ItemCard({ item, onAdd }: { item: PanelItem; onAdd: () => void }) {
         src={item.img}
         alt={item.name}
         loading="lazy"
+        width={140}
+        height={90}
         onError={(e) => { e.currentTarget.style.display = 'none'; }}
         style={{ width: '100%', height: '90px', objectFit: 'cover' }}
       />

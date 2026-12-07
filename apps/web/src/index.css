@@ -1379,6 +1379,11 @@ body.scroll-locked {
   }
 }
 
+/* Cream stand-in until a photo finishes loading. Removed once the image paints, so it does not tint transparent art. */
+img.img-hold {
+  background-color: #f4eee5;
+}
+
 /* Disable browser drag / long-press save sheet on site & food images without blocking clicks */
 @media screen {
   img:not([data-allow-save="true"]),

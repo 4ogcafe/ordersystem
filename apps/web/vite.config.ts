@@ -3,6 +3,7 @@ import tailwindcss from '@tailwindcss/vite'
 import { defineConfig, type Plugin } from 'vite'
 import fs from 'node:fs'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 const API_TARGET = process.env.API_PROXY_TARGET ?? 'http://localhost:4000'
 
@@ -24,12 +25,26 @@ const MIME: Record<string, string> = {
   '.ico': 'image/x-icon',
 }
 
-/** All site images (food + logos) from the single monorepo-root `uploads/` folder. */
+function requestedWidth(url: string): number | null {
+  const raw = new URL(url, 'http://localhost').searchParams.get('w');
+  if (!raw || !/^\d{2,4}$/.test(raw)) return null;
+  const width = Number(raw);
+  return width >= 16 && width <= 4096 ? width : null;
+}
+
+/**
+ * All site images (food + logos) from the single monorepo-root `uploads/` folder.
+ * `?w=` is resized here, so the dev server does not depend on whichever API is on port 4000.
+ */
 function serveRootUploads(): Plugin {
   return {
     name: 'serve-root-uploads',
     configureServer(server) {
-      const uploadsDir = path.resolve(import.meta.dirname ?? __dirname, '../../uploads');
+      const root = path.resolve(import.meta.dirname ?? __dirname, '../..');
+      const uploadsDir = path.join(root, 'uploads');
+      const variantsHref = pathToFileURL(path.join(root, 'apps/api/src/lib/image-variants.ts')).href;
+      let variants: Promise<typeof import('../api/src/lib/image-variants.ts')> | undefined;
+
       server.middlewares.use((req, res, next) => {
         if (!req.url || (req.method !== 'GET' && req.method !== 'HEAD')) return next();
         const cleanUrl = req.url.split('?')[0];
@@ -39,7 +54,6 @@ function serveRootUploads(): Plugin {
           filename = path.basename(cleanUrl.slice('/uploads/'.length));
           if (!filename || filename !== cleanUrl.slice('/uploads/'.length)) return next();
         } else if (cleanUrl.startsWith('/') && !cleanUrl.slice(1).includes('/')) {
-          // Legacy root brand URLs → same file in uploads/
           const candidate = cleanUrl.slice(1);
           if (!BRAND_FILES.has(candidate)) return next();
           filename = candidate;
@@ -48,13 +62,34 @@ function serveRootUploads(): Plugin {
         }
 
         const targetFile = path.join(uploadsDir, filename);
-        if (!targetFile.startsWith(uploadsDir) || !fs.existsSync(targetFile) || !fs.statSync(targetFile).isFile()) {
+        if (!targetFile.startsWith(uploadsDir + path.sep) || !fs.existsSync(targetFile) || !fs.statSync(targetFile).isFile()) {
           return next();
         }
-        const ext = path.extname(targetFile).toLowerCase();
-        if (MIME[ext]) res.setHeader('Content-Type', MIME[ext]);
-        res.setHeader('Cache-Control', 'public, max-age=86400');
-        return fs.createReadStream(targetFile).pipe(res);
+
+        const sendOriginal = () => {
+          const ext = path.extname(targetFile).toLowerCase();
+          if (MIME[ext]) res.setHeader('Content-Type', MIME[ext]);
+          res.setHeader('Cache-Control', 'public, max-age=86400');
+          if (req.method === 'HEAD') return res.end();
+          return fs.createReadStream(targetFile).pipe(res);
+        };
+
+        const width = requestedWidth(req.url);
+        if (width == null) return sendOriginal();
+
+        variants ??= import(variantsHref);
+        variants
+          .then((mod) => mod.ensureVariant(uploadsDir, filename, width))
+          .then((file) => {
+            if (!file || res.headersSent) return sendOriginal();
+            res.setHeader('Content-Type', 'image/webp');
+            res.setHeader('Cache-Control', 'public, max-age=86400');
+            if (req.method === 'HEAD') return res.end();
+            return fs.createReadStream(file).pipe(res);
+          })
+          .catch(() => {
+            if (!res.headersSent) sendOriginal();
+          });
       });
     },
   };

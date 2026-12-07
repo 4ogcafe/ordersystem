@@ -270,6 +270,7 @@ export default function About() {
                   alt={settings.aboutStoryTitleJa?.replace(/<[^>]*>/g, '') || "本場インドの味を、熊谷へ"}
                   loading="lazy"
                   decoding="async"
+                  sizes="(max-width: 768px) 100vw, 560px"
                   onError={(e) => { e.currentTarget.style.display = 'none'; }}
                   style={{
                     width: '100%',
@@ -388,6 +389,7 @@ export default function About() {
               alt={settings.aboutSpiceTitleJa?.replace(/<[^>]*>/g, '') || "厳選直輸入スパイス"}
               loading="lazy"
               decoding="async"
+              sizes="(max-width: 768px) 100vw, 560px"
               onError={(e) => { e.currentTarget.style.display = 'none'; }}
               style={{ width: '100%', borderRadius: '16px', boxShadow: '0 10px 30px rgba(0,0,0,0.1)' }}
             />
@@ -416,6 +418,7 @@ export default function About() {
               alt={settings.aboutChefTitleJa?.replace(/<[^>]*>/g, '') || "熟練のシェフ"}
               loading="lazy"
               decoding="async"
+              sizes="(max-width: 768px) 100vw, 560px"
               onError={(e) => { e.currentTarget.style.display = 'none'; }}
               style={{ width: '100%', borderRadius: '16px', boxShadow: '0 10px 30px rgba(0,0,0,0.1)' }}
             />

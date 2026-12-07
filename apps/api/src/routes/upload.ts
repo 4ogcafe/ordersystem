@@ -5,6 +5,7 @@ import express from 'express';
 import multer from 'multer';
 import { config } from '../config.js';
 import { AppError } from '../lib/errors.js';
+import { optimizeUpload } from '../lib/image-variants.js';
 import { requireStaff } from '../middleware/auth.js';
 
 const router = express.Router();
@@ -30,12 +31,13 @@ router.post('/', requireStaff, upload.single('image'), async (req, res) => {
   const extension = detectImageExtension(req.file.buffer);
   if (!extension) throw new AppError(415, 'UNSUPPORTED_FILE', 'Only JPEG, PNG and WebP images are allowed');
 
-  const digest = crypto.createHash('sha256').update(req.file.buffer).digest('hex');
-  const filename = `${digest}${extension}`;
+  const stored = await optimizeUpload(req.file.buffer, extension);
+  const digest = crypto.createHash('sha256').update(stored.buffer).digest('hex');
+  const filename = `${digest}${stored.extension}`;
   await fs.mkdir(config.uploadDir, { recursive: true });
   const targetPath = path.join(config.uploadDir, filename);
   try {
-    await fs.writeFile(targetPath, req.file.buffer, { flag: 'wx' });
+    await fs.writeFile(targetPath, stored.buffer, { flag: 'wx' });
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
   }

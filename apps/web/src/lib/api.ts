@@ -118,8 +118,8 @@ export function clearPublicCache(prefix = '/api/v1/menu'): void {
 }
 
 /** Public GET shared by every component on the page, so e.g. settings is fetched once, not per component. */
-export function getPublic<T>(path: string): Promise<T> {
-  const fresh = path.startsWith('/api/v1/orders/slots');
+export function getPublic<T>(path: string, options?: { fresh?: boolean }): Promise<T> {
+  const fresh = Boolean(options?.fresh) || path.startsWith('/api/v1/orders/slots');
   const cached = publicCache.get(path);
   if (!fresh && cached && cached.expires > Date.now()) return cached.promise as Promise<T>;
 
@@ -128,7 +128,7 @@ export function getPublic<T>(path: string): Promise<T> {
     return res.json() as Promise<T>;
   });
   promise.catch(() => publicCache.delete(path));
-  if (!fresh) publicCache.set(path, { expires: Date.now() + PUBLIC_CACHE_MS, promise });
+  publicCache.set(path, { expires: Date.now() + PUBLIC_CACHE_MS, promise });
   return promise;
 }
 

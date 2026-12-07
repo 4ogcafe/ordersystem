@@ -487,6 +487,7 @@ export default function Menu() {
                                 decoding="async"
                                 width={400}
                                 height={300}
+                                sizes="(max-width: 640px) 92vw, 400px"
                                 onError={(e) => { e.currentTarget.style.display = 'none'; }}
                                 fallback={<div className="menu-card-media-placeholder" aria-hidden="true" />}
                               />
@@ -613,6 +614,8 @@ export default function Menu() {
               <SafeImage
                 src={flatItems[selectedIndex].img}
                 alt={flatItems[selectedIndex].name}
+                sizes="(max-width: 640px) 100vw, 600px"
+                fetchPriority="high"
                 style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                 onError={(e) => { e.currentTarget.style.display = 'none'; }}
               />

@@ -12,6 +12,9 @@ apps/web/dist/
 .cache/
 coverage/
 
+# Resized WebP copies generated on demand from /uploads (?w=). Safe to delete.
+uploads/.variants/
+
 # ALL site images live ONLY in monorepo-root /uploads/ — never duplicate elsewhere
 apps/web/public/uploads/
 apps/api/public/uploads/

@@ -81,6 +81,7 @@ export default function OperationsModeCard({
         return;
       }
       toast.success(ok);
+      window.dispatchEvent(new Event('adarsha:settings-updated'));
       onChanged();
     } catch {
       toast.error('通信エラーが発生しました');

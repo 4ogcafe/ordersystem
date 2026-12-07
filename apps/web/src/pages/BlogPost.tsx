@@ -383,6 +383,8 @@ export default function BlogPost() {
             <SafeImage
               src={assetUrl(post.coverImage)}
               alt={post.title}
+              fetchPriority="high"
+              sizes="(max-width: 900px) 100vw, 960px"
               onError={(e) => { e.currentTarget.style.display = 'none'; }}
               style={{ width: '100%', maxHeight: '480px', objectFit: 'cover', display: 'block' }}
             />
@@ -694,6 +696,9 @@ export default function BlogPost() {
                       src={assetUrl(rel.coverImage)}
                       alt={rel.title}
                       loading="lazy"
+                      width={320}
+                      height={140}
+                      sizes="320px"
                       onError={(e) => { e.currentTarget.style.display = 'none'; }}
                       style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                     />

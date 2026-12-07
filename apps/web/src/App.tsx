@@ -71,7 +71,7 @@ function AppContent() {
 
   return (
     <div className={hideNavAndFooter ? 'antialiased app-screen' : 'antialiased'} data-table-app={isTableApp ? '1' : undefined}>
-      {!hideNavAndFooter && <MaintenanceBanner />}
+      {!isInternal && <MaintenanceBanner />}
       {!hideNavAndFooter && <Navbar />}
       <Suspense fallback={<div style={{ minHeight: '60vh' }} aria-busy="true" />}>
         <Routes>

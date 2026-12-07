@@ -440,6 +440,9 @@ export default function BlogPostsTab() {
                   <SafeImage
                     src={assetUrl(post.coverImage)}
                     alt={post.title}
+                    width={120}
+                    height={84}
+                    loading="lazy"
                     onError={(e) => { e.currentTarget.style.display = 'none'; }}
                     style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                   />
@@ -728,6 +731,9 @@ export default function BlogPostsTab() {
                     <SafeImage
                       src={assetUrl(editingPost.coverImage)}
                       alt="プレビュー"
+                      width={180}
+                      height={100}
+                      loading="lazy"
                       onError={(e) => { e.currentTarget.style.display = 'none'; }}
                       style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                     />

@@ -11,7 +11,7 @@ import './admin.css';
 import OffersTab from '../components/admin/OffersTab';
 import StaffAndMembersTab from '../components/admin/StaffAndMembersTab';
 import OverviewTab from '../components/admin/overview/OverviewTab';
-import { GlobalSearch, NotificationBell, OrderingStatusToggle, QuickAdd, type Navigate, type TabIntent } from '../components/admin/TopBar';
+import { GlobalSearch, MaintenanceNoticeToggle, NotificationBell, OrderingStatusToggle, QuickAdd, type Navigate, type TabIntent } from '../components/admin/TopBar';
 import MenuManagementTab from '../components/admin/MenuManagementTab';
 import PageSettingsTabComponent from '../components/admin/PageSettingsTab';
 import PrinterSettings from '../components/admin/PrinterSettings';
@@ -329,7 +329,8 @@ export default function AdminDashboard() {
             <MenuIcon size={24} aria-hidden="true" />
           </button>
           <GlobalSearch isAdmin={user.role === 'ADMIN'} onNavigate={navigateTo} />
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+            <MaintenanceNoticeToggle isAdmin={user.role === 'ADMIN'} />
             <OrderingStatusToggle />
             <NotificationBell onNavigate={navigateTo} />
             <QuickAdd isAdmin={user.role === 'ADMIN'} onNavigate={navigateTo} />

@@ -243,11 +243,16 @@ export default function OverviewTab({ isAdmin, onNavigate }: { isAdmin: boolean;
   useEffect(() => {
     loadLive();
     loadBranches();
+    const onSettingsUpdated = () => loadLive();
+    window.addEventListener('adarsha:settings-updated', onSettingsUpdated);
     const intervalId = setInterval(() => {
       loadLive();
       loadBranches();
     }, LIVE_POLL_MS);
-    return () => clearInterval(intervalId);
+    return () => {
+      window.removeEventListener('adarsha:settings-updated', onSettingsUpdated);
+      clearInterval(intervalId);
+    };
   }, [loadLive, loadBranches]);
 
   useEffect(() => {

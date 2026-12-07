@@ -22,6 +22,7 @@ import {
 } from '../../lib/order-timing';
 import QrScanPreloader from './QrScanPreloader';
 import BrandMark from '../BrandMark';
+import SafeImage from '../SafeImage';
 import { useBodyScrollLock } from '../../lib/useBodyScrollLock';
 import '../../pages/dining-order.css';
 
@@ -1341,14 +1342,13 @@ export default function DineInOrderExperience({
                 {/* Food Photo Left */}
                 <div className="dio-item-thumb-wrap">
                   {assetUrl(item.imageUrl) && !failedImages.has(item.id) ? (
-                    <img
+                    <SafeImage
                       src={assetUrl(item.imageUrl)}
                       alt=""
-                      className="dio-item-thumb adarsha-protected-img"
+                      width={90}
+                      height={90}
+                      className="dio-item-thumb"
                       loading="lazy"
-                      draggable={false}
-                      onContextMenu={(e) => e.preventDefault()}
-                      onDragStart={(e) => e.preventDefault()}
                       onError={() => {
                         setFailedImages(prev => {
                           const next = new Set(prev);
@@ -2151,13 +2151,11 @@ export default function DineInOrderExperience({
                 <div className="dio-cust-hero">
                   {itemImage && !custImgError && (
                     <div className="dio-cust-hero-img-wrap">
-                      <img
+                      <SafeImage
                         src={itemImage}
                         alt={customizingItem.nameJa || customizingItem.nameEn}
-                        className="dio-cust-hero-img adarsha-protected-img"
-                        draggable={false}
-                        onContextMenu={(e) => e.preventDefault()}
-                        onDragStart={(e) => e.preventDefault()}
+                        className="dio-cust-hero-img"
+                        sizes="(max-width: 640px) 100vw, 480px"
                         onError={() => setCustImgError(true)}
                       />
                     </div>

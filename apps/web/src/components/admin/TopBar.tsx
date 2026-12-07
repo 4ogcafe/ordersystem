@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { toast } from 'react-hot-toast';
-import { Banknote, Bell, Gift, Mail, Plus, Search, ShoppingBag, Stamp, UserCircle, UserPlus, UtensilsCrossed } from 'lucide-react';
-import { apiFetch } from '../../lib/api';
+import { Banknote, Bell, Gift, Mail, Pencil, Plus, Search, ShoppingBag, Stamp, UserCircle, UserPlus, UtensilsCrossed, Wrench } from 'lucide-react';
+import { apiFetch, errorMessage } from '../../lib/api';
 import { formatOrderNumber, yen } from '../../lib/format';
 
 /** What a tab should do when it opens from the top bar (e.g. open its "add" form). */
@@ -195,8 +195,13 @@ export function NotificationBell({ onNavigate }: { onNavigate: Navigate }) {
         })
         .catch(() => undefined);
     load();
+    const onSettingsUpdated = () => load();
+    window.addEventListener('adarsha:settings-updated', onSettingsUpdated);
     const intervalId = setInterval(load, NOTIFY_POLL_MS);
-    return () => clearInterval(intervalId);
+    return () => {
+      window.removeEventListener('adarsha:settings-updated', onSettingsUpdated);
+      clearInterval(intervalId);
+    };
   }, []);
 
   return (
@@ -357,6 +362,211 @@ export function OrderingStatusToggle() {
       />
       <span>{orderingEnabled ? '注文システム: ON' : '注文システム: OFF'}</span>
     </button>
+  );
+}
+
+const DEFAULT_MAINTENANCE_JA = 'ただいまWebアプリはメンテナンス中です。しばらくしてから再度アクセスしてください。';
+const DEFAULT_MAINTENANCE_EN = 'This web app is currently under maintenance. Please check back soon.';
+
+export function MaintenanceNoticeToggle({ isAdmin }: { isAdmin: boolean }) {
+  const [maintenanceMode, setMaintenanceMode] = useState<boolean | null>(null);
+  const [messageJa, setMessageJa] = useState(DEFAULT_MAINTENANCE_JA);
+  const [messageEn, setMessageEn] = useState(DEFAULT_MAINTENANCE_EN);
+  const [saving, setSaving] = useState(false);
+  const [editorOpen, setEditorOpen] = useState(false);
+  const loadGen = useRef(0);
+  const editorRef = useDismiss(editorOpen, () => setEditorOpen(false));
+
+  const load = () => {
+    const gen = ++loadGen.current;
+    apiFetch('/api/v1/settings')
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => {
+        if (!data || gen !== loadGen.current) return;
+        setMaintenanceMode(Boolean(data.maintenanceMode));
+        if (typeof data.maintenanceMessageJa === 'string' && data.maintenanceMessageJa.trim()) {
+          setMessageJa(data.maintenanceMessageJa.trim());
+        }
+        if (typeof data.maintenanceMessageEn === 'string' && data.maintenanceMessageEn.trim()) {
+          setMessageEn(data.maintenanceMessageEn.trim());
+        }
+      })
+      .catch(() => undefined);
+  };
+
+  useEffect(() => {
+    load();
+    const onSettingsUpdated = () => load();
+    window.addEventListener('adarsha:settings-updated', onSettingsUpdated);
+    const timer = setInterval(load, 15_000);
+    return () => {
+      window.removeEventListener('adarsha:settings-updated', onSettingsUpdated);
+      clearInterval(timer);
+    };
+  }, []);
+
+  const saveMaintenance = async (nextMode: boolean, nextJa: string, nextEn: string) => {
+    if (!isAdmin) {
+      toast.error('メンテナンス通知の変更は管理者のみ可能です');
+      return;
+    }
+    setSaving(true);
+    try {
+      const cleanJa = nextJa.trim() || DEFAULT_MAINTENANCE_JA;
+      const cleanEn = nextEn.trim() || DEFAULT_MAINTENANCE_EN;
+      const res = await apiFetch('/api/v1/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          maintenanceMode: nextMode,
+          maintenanceMessageJa: cleanJa,
+          maintenanceMessageEn: cleanEn,
+        }),
+      });
+      if (!res.ok) {
+        toast.error(await errorMessage(res, 'メンテナンス通知の更新に失敗しました。'));
+        return;
+      }
+      loadGen.current += 1;
+      setMaintenanceMode(nextMode);
+      setMessageJa(cleanJa);
+      setMessageEn(cleanEn);
+      setEditorOpen(false);
+      window.dispatchEvent(new Event('adarsha:settings-updated'));
+      toast.success(
+        nextMode
+          ? 'メンテナンス通知を ON にしました。（フロントエンドに表示されます）'
+          : 'メンテナンス通知を OFF にしました。（フロントエンドから非表示になります）',
+      );
+    } catch {
+      toast.error('通信エラーが発生しました。');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (maintenanceMode === null) return null;
+
+  return (
+    <div ref={editorRef} style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+      <button
+        type="button"
+        onClick={() => saveMaintenance(!maintenanceMode, messageJa, messageEn)}
+        disabled={saving || !isAdmin}
+        aria-pressed={maintenanceMode}
+        title={
+          !isAdmin
+            ? '管理者のみ変更できます'
+            : maintenanceMode
+              ? 'メンテナンス通知を表示中（クリックで解除）'
+              : 'クリックでフロントエンドにメンテナンス通知を表示'
+        }
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: '6px',
+          padding: '0.4rem 0.75rem',
+          borderRadius: isAdmin ? '9999px 0 0 9999px' : '9999px',
+          border: `1px solid ${maintenanceMode ? '#f59e0b' : '#d1d5db'}`,
+          backgroundColor: maintenanceMode ? '#fffbeb' : '#f9fafb',
+          color: maintenanceMode ? '#b45309' : '#4b5563',
+          fontSize: '0.82rem',
+          fontWeight: 600,
+          cursor: !isAdmin ? 'not-allowed' : 'pointer',
+          opacity: !isAdmin ? 0.7 : 1,
+          whiteSpace: 'nowrap',
+          transition: 'all 0.2s ease',
+        }}
+      >
+        <Wrench size={14} aria-hidden="true" />
+        <span
+          style={{
+            width: '8px',
+            height: '8px',
+            borderRadius: '50%',
+            backgroundColor: maintenanceMode ? '#f59e0b' : '#9ca3af',
+            display: 'inline-block',
+            boxShadow: maintenanceMode ? '0 0 6px rgba(245, 158, 11, 0.7)' : 'none',
+          }}
+        />
+        <span><span className="adm-hide-sm">Maintenance: </span>{maintenanceMode ? 'ON' : 'OFF'}</span>
+      </button>
+      {isAdmin && (
+        <button
+          type="button"
+          onClick={() => setEditorOpen(o => !o)}
+          disabled={saving}
+          aria-expanded={editorOpen}
+          aria-label="Edit maintenance notification message"
+          title="通知メッセージ編集 / Edit notification"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '0.4rem 0.55rem',
+            borderRadius: '0 9999px 9999px 0',
+            border: `1px solid ${maintenanceMode ? '#f59e0b' : '#d1d5db'}`,
+            borderLeft: 'none',
+            backgroundColor: maintenanceMode ? '#fef3c7' : '#f3f4f6',
+            color: maintenanceMode ? '#92400e' : '#4b5563',
+            cursor: 'pointer',
+            height: '32px',
+          }}
+        >
+          <Pencil size={13} aria-hidden="true" />
+        </button>
+      )}
+      {editorOpen && isAdmin && (
+        <div className="tb-pop tb-pop-right" role="dialog" aria-label="Maintenance notification settings" style={{ width: '340px', padding: '14px' }}>
+          <div className="tb-pop-head" style={{ padding: '0 0 8px 0', borderBottom: '1px solid #e5e7eb', marginBottom: '10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span>Web App Maintenance Notice</span>
+            <span style={{ fontSize: '0.75rem', fontWeight: 700, color: maintenanceMode ? '#b45309' : '#6b7280' }}>
+              {maintenanceMode ? 'ACTIVE' : 'OFF'}
+            </span>
+          </div>
+          <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#374151', marginBottom: '4px' }}>
+            Japanese message (日本語)
+          </label>
+          <textarea
+            rows={2}
+            value={messageJa}
+            onChange={e => setMessageJa(e.target.value)}
+            maxLength={500}
+            style={{ width: '100%', padding: '7px 9px', borderRadius: '8px', border: '1px solid #d1d5db', fontSize: '0.82rem', marginBottom: '10px', resize: 'vertical' }}
+          />
+          <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#374151', marginBottom: '4px' }}>
+            English message
+          </label>
+          <textarea
+            rows={2}
+            value={messageEn}
+            onChange={e => setMessageEn(e.target.value)}
+            maxLength={500}
+            style={{ width: '100%', padding: '7px 9px', borderRadius: '8px', border: '1px solid #d1d5db', fontSize: '0.82rem', marginBottom: '12px', resize: 'vertical' }}
+          />
+          <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
+            {maintenanceMode && (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => saveMaintenance(false, messageJa, messageEn)}
+                style={{ padding: '6px 11px', borderRadius: '8px', border: '1px solid #d1d5db', backgroundColor: '#fff', color: '#374151', fontSize: '0.8rem', fontWeight: 600, cursor: 'pointer' }}
+              >
+                Turn OFF
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => saveMaintenance(true, messageJa, messageEn)}
+              style={{ padding: '6px 12px', borderRadius: '8px', border: 'none', backgroundColor: '#b45309', color: '#fff', fontSize: '0.8rem', fontWeight: 600, cursor: 'pointer' }}
+            >
+              {maintenanceMode ? 'Update Notice' : 'Show on Frontend'}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 

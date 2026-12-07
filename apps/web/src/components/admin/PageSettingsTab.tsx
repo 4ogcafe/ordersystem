@@ -5,6 +5,7 @@ import FooterSettings from './FooterSettings';
 import GoogleReviewsSettings from './GoogleReviewsSettings';
 import StoreLocationsManager from './StoreLocationsManager';
 import { apiFetch, assetUrl, errorMessage } from '../../lib/api';
+import SafeImage from '../SafeImage';
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 interface Settings {
@@ -154,7 +155,7 @@ function Thumb({ src }: { src?: string }) {
   if (!url) return null;
   return (
     <div style={{ marginTop: '0.5rem', borderRadius: '8px', overflow: 'hidden', width: 120, height: 72, background: '#f3f4f6', border: '1px solid #e5e7eb', flexShrink: 0 }}>
-      <img src={url} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} onError={e => { (e.target as HTMLImageElement).style.display = 'none'; }} />
+      <SafeImage src={url} alt="" width={120} height={72} loading="lazy" style={{ width: '100%', height: '100%', objectFit: 'cover' }} onError={e => { (e.target as HTMLImageElement).style.display = 'none'; }} />
     </div>
   );
 }
@@ -904,9 +905,12 @@ function CarouselTab() {
             <div key={slide.id} style={{ background: '#fff', borderRadius: '12px', border: '1px solid #e5e7eb', display: 'flex', alignItems: 'stretch', overflow: 'hidden', opacity: slide.isActive ? 1 : 0.6 }}>
               <div style={{ width: 140, flexShrink: 0, background: '#f3f4f6' }}>
                 {assetUrl(slide.imageUrl) ? (
-                  <img
+                  <SafeImage
                     src={assetUrl(slide.imageUrl)}
                     alt={slide.altEn || slide.titleEn || ''}
+                    width={140}
+                    height={88}
+                    loading="lazy"
                     onError={(e) => { e.currentTarget.style.display = 'none'; }}
                     style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block', minHeight: 88 }}
                   />
